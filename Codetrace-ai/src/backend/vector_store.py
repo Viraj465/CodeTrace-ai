@@ -11,28 +11,41 @@ batching, and writes across the two collections are kept in sync (with rollback)
 from __future__ import annotations
 
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional
+from typing import TYPE_CHECKING, List, Dict, Any, Optional
 
-# We talk to chromadb directly instead of going through LangChain —
-# chromadb.PersistentClient() covers what langchain_chroma.Chroma() used to.
-import chromadb
-from chromadb import Collection
-from flashrank import Ranker, RerankRequest
+from src.config import VectorStoreConfig
+from src.constants import VECTOR_BATCH_UPSERT_SIZE
 
-# Same story for sentence-transformers: encode() hands back numpy arrays that
-# ChromaDB accepts as-is.
-from sentence_transformers import SentenceTransformer
-
-# ── System / device detection ──────────────────────────────────────────────
-from src.core.system_info import get_system_info as _get_system_info
-_SYS = _get_system_info()          # cached, thread-safe
-_DEVICE = _SYS.device              # "cuda" | "mps" | "cpu"
-# ─────────────────────────────────────────────────────────────────────────────
+if TYPE_CHECKING:
+    import chromadb
+    from chromadb import Collection
+    from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
+
+__all__ = ["Document", "Ranker", "VectorStore", "VectorStoreConfig"]
+
+
+def Ranker(*args: Any, **kwargs: Any):
+    """Lazy wrapper around flashrank.Ranker to avoid eager ML imports at startup."""
+    from flashrank import Ranker as _FlashRanker
+
+    return _FlashRanker(*args, **kwargs)
+
+
+def _resolve_torch_device() -> str:
+    """Resolve the compute device once SentenceTransformer is ready to load."""
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
 
 
 # Our stand-in for langchain_core.documents.Document — same two fields, so the
@@ -49,38 +62,6 @@ class Document:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
-class VectorStoreConfig:
-    """
-    Every tunable in one place. To switch models, change the names here and
-    nothing else needs touching.
-    """
-    persist_dir:      str = ".codetrace/chroma"
-
-    # The 'small' variants are ~5x faster and lighter on RAM; go 'large' if you
-    # want the last bit of accuracy.
-    retrieval_align:  str = "BAAI/bge-small-en-v1.5"      # BGE ranker/retrieval
-    query_condition:  str = "intfloat/e5-small-v2"         # E5 query understanding
-
-    collection_bge:   str = "code_bge"
-    collection_e5:    str = "code_e5"
-
-    retrieval_k:      int = 20     # How many candidates each model pulls back.
-    top_k:            int = 5      # How many survive the final re-rank.
-    rrf_k:            int = 60     # RRF constant — bigger smooths out the rank blend.
-    embed_batch_size: int = _SYS.embed_batch_size
-    # embed_batch_size comes from system_info: 128 on CUDA, 64 on MPS, 32 on CPU.
-
-    # Local FlashRank cross-encoder used for the final re-rank.
-    reranker_model:   str = "ms-marco-MiniLM-L-12-v2"
-    # Candidates scored per onnxruntime call. The cross-encoder's attention
-    # buffer grows with (batch x seq^2), so the whole candidate set in one call
-    # is a several-hundred-MB allocation — enough to fail on a CPU-only box
-    # that's also hosting the LLM. 8 keeps each call small; the ranking is
-    # identical either way, since scores are per (query, passage) pair.
-    rerank_batch_size: int = 8
-
-
 class VectorStore:
     """
     Indexes code symbols and runs hybrid search over them using two embedding
@@ -95,6 +76,7 @@ class VectorStore:
         self.config = config or VectorStoreConfig()
         self._bge_model: Optional[SentenceTransformer] = None
         self._e5_model:  Optional[SentenceTransformer] = None
+        self._model_lock = threading.Lock()
         self._chroma_client: Optional[chromadb.PersistentClient] = None
         self._bge_col: Optional[Collection] = None
         self._e5_col:  Optional[Collection] = None
@@ -106,16 +88,34 @@ class VectorStore:
     @property
     def bge_model(self) -> SentenceTransformer:
         if self._bge_model is None:
-            logger.info("Loading BGE embedding model: %s (device=%s)", self.config.retrieval_align, _DEVICE.upper())
-            self._bge_model = SentenceTransformer(self.config.retrieval_align, device=_DEVICE)
+            from sentence_transformers import SentenceTransformer
+
+            device = _resolve_torch_device()
+            logger.info("Loading BGE embedding model: %s (device=%s)", self.config.retrieval_align, device.upper())
+            self._bge_model = SentenceTransformer(self.config.retrieval_align, device=device)
         return self._bge_model
 
     @property
     def e5_model(self) -> SentenceTransformer:
         if self._e5_model is None:
-            logger.info("Loading E5 embedding model: %s (device=%s)", self.config.query_condition, _DEVICE.upper())
-            self._e5_model = SentenceTransformer(self.config.query_condition, device=_DEVICE)
+            from sentence_transformers import SentenceTransformer
+
+            device = _resolve_torch_device()
+            logger.info("Loading E5 embedding model: %s (device=%s)", self.config.query_condition, device.upper())
+            self._e5_model = SentenceTransformer(self.config.query_condition, device=device)
         return self._e5_model
+
+    def _ensure_models(self) -> None:
+        """Warm both embedding models concurrently on first indexing or search use."""
+        with getattr(self, "_model_lock", threading.Lock()):
+            if self._bge_model is None and self._e5_model is None:
+                from sentence_transformers import SentenceTransformer  # noqa: F401
+
+                with ThreadPoolExecutor(max_workers=2) as ex:
+                    bge_fut = ex.submit(lambda: self.bge_model)
+                    e5_fut = ex.submit(lambda: self.e5_model)
+                    bge_fut.result()
+                    e5_fut.result()
 
     # Internal helpers
 
@@ -155,15 +155,8 @@ class VectorStore:
     # Initialization
 
     def _init_stores(self) -> None:
-        """
-        Load both models side by side, then open the ChromaDB collections.
-        Loading them in parallel roughly halves the cold-start wait.
-        """
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            bge_fut = ex.submit(lambda: self.bge_model)
-            e5_fut  = ex.submit(lambda: self.e5_model)
-            bge_fut.result()
-            e5_fut.result()
+        """Open the ChromaDB client and collections without eagerly loading ML models."""
+        import chromadb
 
         # One persistent client, shared by both collections.
         self._chroma_client = chromadb.PersistentClient(path=self.config.persist_dir)
@@ -187,6 +180,7 @@ class VectorStore:
         one collection succeeds and the other fails, we undo the successful write
         so the two don't drift apart.
         """
+        self._ensure_models()
         # ChromaDB metadata values can only be str/int/float/bool — drop the rest.
         clean_meta = {
             k: v for k, v in metadata.items()
@@ -239,6 +233,7 @@ class VectorStore:
         """
         if not (len(symbol_ids) == len(contents) == len(metadatas)):
             raise ValueError("symbol_ids, contents, and metadatas must have equal length.")
+        self._ensure_models()
 
         # ChromaDB wants unique IDs within a batch, so dedupe first — on a repeat
         # ID, the later entry wins.
@@ -263,7 +258,7 @@ class VectorStore:
 
         # ChromaDB caps a single upsert at ~5461 records, so we embed the whole
         # list in one go (keeps the GPU busy) and then write it out in chunks.
-        CHROMA_MAX_BATCH = 5000  # sits comfortably under the 5461 hard limit
+        CHROMA_MAX_BATCH = VECTOR_BATCH_UPSERT_SIZE  # sits comfortably under the 5461 hard limit
 
         bge_written_ids: List[str] = []
         try:
@@ -321,6 +316,7 @@ class VectorStore:
         So the flow is: pull retrieval_k hits from each of BGE and E5, RRF-merge
         them, re-rank with FlashRank, and return the top_k.
         """
+        self._ensure_models()
         retrieval_k = self.config.retrieval_k
         bge_query_vec = self._embed_bge([query])[0]
         e5_query_vec  = self._embed_e5_query(query)
@@ -440,11 +436,21 @@ class VectorStore:
         """
         if not documents:
             return []
+        if not self.config.use_reranker:
+            return documents[:self.config.top_k]
 
-        # Load the re-ranker the first time we actually need it.
+        # Load the re-ranker the first time we actually need it (inside try/except
+        # so --offline runs without a cached cross-encoder degrade cleanly to RRF).
         if self._reranker is None:
-            logger.info("Loading FlashRank re-ranker: %s", self.config.reranker_model)
-            self._reranker = Ranker(model_name=self.config.reranker_model)
+            try:
+                logger.info("Loading FlashRank re-ranker: %s", self.config.reranker_model)
+                self._reranker = Ranker(model_name=self.config.reranker_model)
+            except Exception as exc:
+                logger.warning(
+                    "Re-ranker unavailable (%s: %s) — falling back to RRF order.",
+                    type(exc).__name__, exc or "no detail",
+                )
+                return documents[:self.config.top_k]
 
         # Score in small chunks. FlashRank pads a whole request into one padded
         # batch, so ~40 candidates at 512 tokens asks onnxruntime for a single
@@ -452,6 +458,8 @@ class VectorStore:
         # holding an LLM in RAM ("BFCArena::AllocateRawInternal Failed to
         # allocate memory for requested buffer"). Chunking keeps each allocation
         # ~an order of magnitude smaller for the same final ranking.
+        from flashrank import RerankRequest
+
         scored: List[tuple[float, Document]] = []
         for start in range(0, len(documents), self.config.rerank_batch_size):
             chunk = documents[start:start + self.config.rerank_batch_size]
@@ -528,15 +536,6 @@ class VectorStore:
             raise RuntimeError(
                 f"delete_by_file incomplete for {len(paths)} file(s)"
             ) from errors[0]
-
-    # Info and Debug
-
-    def collection_counts(self) -> Dict[str, int]:
-        """Return number of indexed documents in each collection."""
-        return {
-            "bge": self._bge_col.count(),
-            "e5":  self._e5_col.count(),
-        }
 
     def __repr__(self) -> str:
         return (

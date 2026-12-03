@@ -1,31 +1,5 @@
+"""Extension-to-language mapping re-exported from :mod:`src.constants`."""
 
-EXTENSIONS_MAP = {
-    ".py": "python",
-    ".js": "javascript",
-    ".jsx": "javascript",
-    ".ts": "typescript",
-    ".tsx": "tsx",
-    ".java": "java",
-    ".cpp": "cpp",
-    ".cc": "cpp",
-    ".cxx": "cpp",
-    ".c++": "cpp",
-    ".c": "c",
-    ".go": "go",
-    ".rs": "rust",
-    ".php": "php",
-    # Dart is currently not supported
-    # ".dart": "dart",
-    ".html": "html",
-    ".htm": "html",
-    ".json": "json",
-    ".css": "css",
-    # New languages
-    ".cs": "c_sharp",
-    ".swift": "swift",
-    ".kt": "kotlin",
-    ".kts": "kotlin",
-    ".sh": "bash",
-    ".bash": "bash",
-    ".zsh": "bash",
-}
+from .constants import EXTENSIONS_MAP
+
+__all__ = ["EXTENSIONS_MAP"]

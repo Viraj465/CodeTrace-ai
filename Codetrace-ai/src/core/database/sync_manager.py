@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Optional, List, Any
 
 # Relative imports so IDEs resolve them correctly within the package.
+from ...constants import (
+    CODETRACE_DIR_NAME,
+    MAX_SNAPSHOT_BYTES as _MAX_SNAPSHOT_BYTES,
+    SYNC_DB_FILENAME,
+)
 from .db_utils import get_db_connection
 from concurrent.futures import ThreadPoolExecutor
 
@@ -48,12 +53,12 @@ class SyncManager:
     CREATE INDEX IF NOT EXISTS idx_snapshots_indexed_at ON file_snapshots(indexed_at);
     """
 
-    MAX_SNAPSHOT_BYTES = 1_000_000
+    MAX_SNAPSHOT_BYTES = _MAX_SNAPSHOT_BYTES
 
-    def __init__(self, db_dir: str = ".codetrace") -> None:
+    def __init__(self, db_dir: str = CODETRACE_DIR_NAME) -> None:
         db_path = Path(db_dir)
         db_path.mkdir(parents=True, exist_ok=True)
-        self.db_path = db_path / "sync_metadata.db"
+        self.db_path = db_path / SYNC_DB_FILENAME
         self._init_db()
 
     def _init_db(self) -> None:
@@ -85,49 +90,36 @@ class SyncManager:
         control_bytes = sum(1 for b in data if b < 9 or (13 < b < 32))
         return (control_bytes / max(1, len(data))) < 0.30
 
-    def has_file_changed(
-        self, filepath: str | Path
-    ) -> tuple[bool, Optional[str]]:
-        """
-        Returns (changed: bool, current_hash: str | None).
-        Caller should pass the hash to mark_file_synced to avoid re-hashing.
-        """
-        current_hash = self._compute_file_hash(filepath)
-        if not current_hash:
-            return False, None
-
-        with get_db_connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT filehash FROM file_hashes WHERE filepath = ?",
-                (str(filepath),)
-            ).fetchone()
-
-        changed = row is None or row[0] != current_hash
-        return changed, current_hash
-
-    def mark_file_synced(
-        self, filepath: str | Path, file_hash: Optional[str] = None
-    ) -> None:
-        current_hash = file_hash or self._compute_file_hash(filepath)
-        if not current_hash:
-            return
-
-        with get_db_connection(self.db_path) as conn:
-            conn.execute("""
-                INSERT INTO file_hashes (filepath, filehash, last_updated)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(filepath) DO UPDATE SET
-                    filehash=excluded.filehash,
-                    last_updated=CURRENT_TIMESTAMP
-            """, (str(filepath), current_hash))
-            conn.commit()
-
     def remove_file_record(self, filepath: str | Path) -> None:
         with get_db_connection(self.db_path) as conn:
             conn.execute(
                 "DELETE FROM file_hashes WHERE filepath = ?", (str(filepath),)
             )
             conn.commit()
+
+    def remove_files_batch(self, filepaths: List[str]) -> None:
+        """Delete file_hashes and file_snapshots rows for multiple files in one transaction."""
+        if not filepaths:
+            return
+        chunk_size = 900
+        with get_db_connection(self.db_path) as conn:
+            for i in range(0, len(filepaths), chunk_size):
+                chunk = [str(p) for p in filepaths[i:i + chunk_size]]
+                ph = ",".join("?" * len(chunk))
+                conn.execute(f"DELETE FROM file_hashes WHERE filepath IN ({ph})", chunk)
+                conn.execute(f"DELETE FROM file_snapshots WHERE filepath IN ({ph})", chunk)
+            conn.commit()
+
+    def _prepare_snapshot_row(
+        self, filepath: str | Path, content: str, current_hash: str
+    ) -> tuple[str, str, str, int, int, int]:
+        encoded = content.encode("utf-8", errors="replace")
+        is_truncated = 1 if len(encoded) > self.MAX_SNAPSHOT_BYTES else 0
+        if is_truncated:
+            encoded = encoded[: self.MAX_SNAPSHOT_BYTES]
+            content = encoded.decode("utf-8", errors="replace")
+        line_count = len(content.splitlines())
+        return (str(filepath), current_hash, content, line_count, len(encoded), is_truncated)
 
     def upsert_file_snapshot(
         self, filepath: str | Path, content: str, file_hash: Optional[str] = None
@@ -136,13 +128,7 @@ class SyncManager:
         if not current_hash:
             return
 
-        encoded = content.encode("utf-8", errors="replace")
-        is_truncated = 1 if len(encoded) > self.MAX_SNAPSHOT_BYTES else 0
-        if is_truncated:
-            encoded = encoded[: self.MAX_SNAPSHOT_BYTES]
-            content = encoded.decode("utf-8", errors="replace")
-
-        line_count = len(content.splitlines())
+        row = self._prepare_snapshot_row(filepath, content, current_hash)
         with get_db_connection(self.db_path) as conn:
             conn.execute(
                 """
@@ -156,7 +142,52 @@ class SyncManager:
                     is_truncated=excluded.is_truncated,
                     indexed_at=CURRENT_TIMESTAMP
                 """,
-                (str(filepath), current_hash, content, line_count, len(encoded), is_truncated),
+                row,
+            )
+            conn.commit()
+
+    def upsert_file_snapshots_from_disk_batch(
+        self,
+        file_hash_pairs: List[tuple[str, Optional[str]]],
+        base_dir: Optional[Path] = None,
+    ) -> None:
+        """Read and upsert multiple text file snapshots in a single SQLite transaction."""
+        if not file_hash_pairs:
+            return
+        rows: list[tuple[str, str, str, int, int, int]] = []
+        for filepath, file_hash in file_hash_pairs:
+            path = Path(filepath)
+            if not path.is_absolute() and base_dir is not None:
+                path = base_dir / path
+            if not path.exists() or not path.is_file():
+                continue
+            try:
+                raw = path.read_bytes()
+            except Exception as e:
+                logger.warning("Skipping snapshot for %s: %s", filepath, e)
+                continue
+            if not self._is_probably_text(raw):
+                continue
+            current_hash = file_hash or hashlib.sha256(raw).hexdigest()
+            content = raw.decode("utf-8", errors="replace")
+            rows.append(self._prepare_snapshot_row(filepath, content, current_hash))
+
+        if not rows:
+            return
+        with get_db_connection(self.db_path) as conn:
+            conn.executemany(
+                """
+                INSERT INTO file_snapshots (filepath, filehash, content, line_count, size_bytes, is_truncated, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(filepath) DO UPDATE SET
+                    filehash=excluded.filehash,
+                    content=excluded.content,
+                    line_count=excluded.line_count,
+                    size_bytes=excluded.size_bytes,
+                    is_truncated=excluded.is_truncated,
+                    indexed_at=CURRENT_TIMESTAMP
+                """,
+                rows,
             )
             conn.commit()
 
@@ -233,15 +264,20 @@ class SyncManager:
         safe_limit = max(1, min(limit, 1000))
         with get_db_connection(self.db_path) as conn:
             if query:
+                safe_query = (
+                    query.replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
                 rows = conn.execute(
                     """
                     SELECT filepath
                     FROM file_snapshots
-                    WHERE filepath LIKE ?
+                    WHERE filepath LIKE ? ESCAPE '\\'
                     ORDER BY filepath ASC
                     LIMIT ?
                     """,
-                    (f"%{query}%", safe_limit),
+                    (f"%{safe_query}%", safe_limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -282,6 +318,36 @@ class SyncManager:
             return json.loads(row[0])
         except json.JSONDecodeError:
             return default
+
+    def iter_snapshots_for_grep(
+        self,
+        path_filter: str = "",
+        literal_hint: str = "",
+    ) -> list[tuple[str, str]]:
+        """Return (filepath, content) rows from file_snapshots, pre-filtered in SQLite."""
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if path_filter:
+            clean_path = (
+                path_filter.replace("\\", "/")
+                .strip()
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            win_path = clean_path.replace("/", "\\\\")
+            clauses.append("(filepath LIKE ? ESCAPE '\\' OR filepath LIKE ? ESCAPE '\\')")
+            params.extend([f"%{clean_path}%", f"%{win_path}%"])
+
+        if literal_hint:
+            clauses.append("INSTR(content, ?) > 0")
+            params.append(literal_hint)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT filepath, content FROM file_snapshots {where_sql} ORDER BY filepath ASC"
+
+        with get_db_connection(self.db_path) as conn:
+            return conn.execute(sql, params).fetchall()
 
     def update_index_manifest(
         self,

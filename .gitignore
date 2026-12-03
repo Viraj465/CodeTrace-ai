@@ -1,6 +1,8 @@
 # Environments
 .env
 .env.*
+.git
+.github
 !.env.example
 .venv/
 venv/
@@ -67,3 +69,4 @@ planning
 *.cast
 screenshot*.png
 WEBSITE_*.md
+codebase_arch.html

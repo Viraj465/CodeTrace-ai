@@ -5,6 +5,7 @@ into graph nodes/edges and vector-store entries.
 
 from typing import Iterable, Iterator, Optional
 # Relative imports so IDEs resolve them correctly within the package.
+from ...constants import LANGUAGE_FAMILIES as _LANGUAGE_FAMILIES
 from ..parser.parser import CodeParser
 from ..parser import alt_parser
 from .builder import CodeGraph
@@ -24,12 +25,7 @@ def _read_source(file_path: str) -> str:
         return raw.decode("latin-1")
 
 
-# Languages that call into each other directly, so a callee may resolve across
-# them. Anything not listed here only resolves within its own language.
-_LANGUAGE_FAMILIES = {
-    "javascript": "js", "typescript": "js", "tsx": "js",
-    "c": "c", "cpp": "c",
-}
+# Call resolution only matches within _LANGUAGE_FAMILIES (sourced from src.constants).
 
 
 class GraphOrchestrator:
@@ -123,6 +119,38 @@ class GraphOrchestrator:
             edges_batch.append((caller_id, callee_id or c["callee"]))
 
         return nodes_batch, edges_batch
+
+    def build_ownership_batch(
+        self, all_symbols: list[tuple[str, dict]]
+    ) -> list[tuple[str, str]]:
+        """
+        Emit (class_node_id, method_node_id) edges for methods whose qualified
+        name belongs to an indexed class/struct in the same file.
+        """
+        class_ids: set[str] = set()
+        with self.graph._lock:
+            for node_id, data in self.graph.direct_graph.nodes(data=True):
+                if data.get("type") == "class":
+                    class_ids.add(node_id)
+
+        for file_path, s in all_symbols:
+            if s.get("type") == "class":
+                qname = s.get("qualified_name") or s["name"]
+                class_ids.add(f"{file_path}:{qname}")
+
+        ownership_edges: list[tuple[str, str]] = []
+        for file_path, s in all_symbols:
+            if s.get("type") != "function":
+                continue
+            qname = s.get("qualified_name") or s["name"]
+            if "." not in qname:
+                continue
+            owner_name = qname.rsplit(".", 1)[0]
+            cls_id = f"{file_path}:{owner_name}"
+            if cls_id in class_ids:
+                ownership_edges.append((cls_id, f"{file_path}:{qname}"))
+
+        return ownership_edges
 
     def _language_for_file(self, file_path: str) -> tuple[Optional[str], bool]:
         """

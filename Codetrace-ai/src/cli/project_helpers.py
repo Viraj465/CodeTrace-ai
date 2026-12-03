@@ -1,4 +1,5 @@
-﻿import re
+import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -6,6 +7,17 @@ from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
 import typer
+
+from ..config import get_repo_cache_root
+from ..constants import URL_CREDS_RE as _URL_CREDS_RE
+from ..core.subprocess_utils import resolve_system_binary, safe_subprocess_env
+
+logger = logging.getLogger(__name__)
+
+
+def _redact_url_creds(text: str) -> str:
+    """Mask embedded URL userinfo credentials in text."""
+    return _URL_CREDS_RE.sub(r"\1***@", text or "")
 
 
 def get_project_root(path: str, console) -> Path:
@@ -24,6 +36,12 @@ def parse_github_url(url: str) -> dict | None:
     url = url.strip()
     if not url.startswith(("http://", "https://", "git@")):
         return None
+
+    if url.startswith("http://"):
+        logger.warning(
+            "Cleartext http:// repository URL used (%s); prefer https:// or git@.",
+            _redact_url_creds(url),
+        )
 
     branch = None
     if url.startswith(("http://", "https://")):
@@ -76,13 +94,21 @@ def repo_cache_dir(clone_url: str, branch: str | None = None) -> Path:
     parts = [_safe(host)] + [_safe(p) for p in path.split("/") if p]
     if branch:
         parts[-1] = f"{parts[-1]}@{_safe(branch)}"
-    return Path.home() / ".codetrace" / "repos" / Path(*parts)
+    return get_repo_cache_root() / Path(*parts)
 
 
 def _run_git(cmd: list[str]) -> None:
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        env=safe_subprocess_env({"GIT_TERMINAL_PROMPT": "0"}),
+    )
     if result.returncode != 0:
-        raise RuntimeError(f"{' '.join(cmd[:3])} failed:\n{result.stderr.strip()}")
+        raise RuntimeError(
+            f"{_redact_url_creds(' '.join(cmd[:3]))} failed:\n"
+            f"{_redact_url_creds(result.stderr.strip())}"
+        )
 
 
 def clone_repo(clone_url: str, branch: str | None = None, dest: Path | None = None) -> Path:
@@ -93,12 +119,23 @@ def clone_repo(clone_url: str, branch: str | None = None, dest: Path | None = No
     remote commit instead. Untracked files — including the .codetrace index —
     survive the update, so the next index run is incremental.
     """
+    if not clone_url or clone_url.startswith("-"):
+        raise RuntimeError(f"invalid clone URL: {_redact_url_creds(clone_url)!r}")
+    if clone_url.lower().startswith("ext::"):
+        raise RuntimeError(f"blocked unsafe git ext:: transport: {_redact_url_creds(clone_url)!r}")
     if branch and branch.startswith("-"):
         raise RuntimeError(f"invalid branch name: {branch!r}")
 
+    git_bin = resolve_system_binary("git")
+    if not git_bin:
+        raise RuntimeError("git is not installed or not in PATH.")
+
     if dest is not None and (dest / ".git").exists():
-        _run_git(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", branch or "HEAD"])
-        _run_git(["git", "-C", str(dest), "reset", "--hard", "FETCH_HEAD"])
+        _run_git([
+            git_bin, "-c", "protocol.ext.allow=never",
+            "-C", str(dest), "fetch", "--depth", "1", "origin", branch or "HEAD",
+        ])
+        _run_git([git_bin, "-C", str(dest), "reset", "--hard", "FETCH_HEAD"])
         return dest
 
     if dest is None:
@@ -106,13 +143,18 @@ def clone_repo(clone_url: str, branch: str | None = None, dest: Path | None = No
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
 
-    cmd = ["git", "clone", "--depth", "1"]
+    cmd = [git_bin, "-c", "protocol.ext.allow=never", "clone", "--depth", "1"]
     if branch:
         cmd += ["--branch", branch]
-    cmd += [clone_url, str(dest)]
+    cmd += ["--", clone_url, str(dest)]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        env=safe_subprocess_env({"GIT_TERMINAL_PROMPT": "0"}),
+    )
     if result.returncode != 0:
         shutil.rmtree(dest, ignore_errors=True)
-        raise RuntimeError(f"git clone failed:\n{result.stderr.strip()}")
+        raise RuntimeError(f"git clone failed:\n{_redact_url_creds(result.stderr.strip())}")
     return dest

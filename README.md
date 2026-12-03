@@ -6,7 +6,7 @@
   <a href="https://pypi.org/project/codetrace-ai/"><img src="https://img.shields.io/pypi/v/codetrace-ai?color=orange&label=PyPI&logo=pypi&logoColor=white" alt="PyPI Version"/></a>
   <a href="https://pepy.tech/projects/codetrace-ai"><img src="https://static.pepy.tech/badge/codetrace-ai" alt="Total Downloads"/></a>
   <a href="https://pepy.tech/projects/codetrace-ai"><img src="https://static.pepy.tech/badge/codetrace-ai/month" alt="Monthly Downloads"/></a>
-  <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License"/></a>
+  <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/stargazers"><img src="https://img.shields.io/github/stars/Viraj465/CodeTrace-ai?style=social" alt="GitHub Stars"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/issues"><img src="https://img.shields.io/github/issues/Viraj465/CodeTrace-ai" alt="Open Issues"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/pulls"><img src="https://img.shields.io/github/issues-pr/Viraj465/CodeTrace-ai" alt="Open Pull Requests"/></a>
@@ -36,6 +36,16 @@
 ---
 
 ## 🎥 See it in Action
+
+<p align="center">
+  <a href="Images/codetrace-v1.1.0-demo.mp4">
+    <img src="Images/codetrace-v1.1.0-demo.gif" alt="CodeTrace v1.1.0 Demo — Cloud BYOK (OpenRouter DeepSeek) vs Local Offline (Ollama qwen3.5:4b)" width="900"/>
+  </a>
+  <br/>
+  <sub><strong>CodeTrace v1.1.0 Showcase</strong> — Live blast-radius trace comparing Cloud BYOK (<code>openrouter / deepseek/deepseek-v4.1-flash</code>) and 100% air-gapped Local Ollama (<code>qwen3.5:4b --offline</code>). <a href="Images/codetrace-v1.1.0-demo.mp4">Watch / download full 1080p MP4 with audio</a>.</sub>
+</p>
+
+### Full Walkthrough (YouTube)
 
 [![Watch Demo](https://img.youtube.com/vi/2RbFVw-wfgE/0.jpg)](https://youtu.be/2RbFVw-wfgE)
 
@@ -381,4 +391,4 @@ We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## 📄 License
 
-MIT License — Copyright (c) 2026 Viraaj Sawant. See [LICENSE](LICENSE) for details.
+Apache License 2.0 — Copyright 2026 Viraj Sawant. See [LICENSE](LICENSE) for details.

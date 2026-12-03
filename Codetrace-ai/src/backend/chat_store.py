@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -23,6 +22,9 @@ class ChatStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA synchronous = NORMAL")
+        self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_db()
 
     def _init_db(self) -> None:
@@ -155,6 +157,11 @@ class ChatStore:
 
     def search(self, query: str, limit: int = 10) -> list[dict]:
         """Search across all sessions for messages matching the query."""
+        safe_query = (
+            query.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
         rows = self.conn.execute("""
             SELECT m.role, m.content, m.timestamp, s.id as session_id,
                    (SELECT content FROM messages
@@ -162,10 +169,10 @@ class ChatStore:
                     ORDER BY id ASC LIMIT 1) as session_title
             FROM messages m
             JOIN sessions s ON s.id = m.session_id
-            WHERE m.content LIKE ?
+            WHERE m.content LIKE ? ESCAPE '\\'
             ORDER BY m.timestamp DESC
             LIMIT ?
-        """, (f"%{query}%", limit)).fetchall()
+        """, (f"%{safe_query}%", limit)).fetchall()
 
         return [
             {

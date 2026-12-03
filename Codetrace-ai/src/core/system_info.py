@@ -23,6 +23,8 @@ import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from ..constants import DEFAULT_EMBED_BATCH_BY_DEVICE
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,34 +57,14 @@ class SystemInfo:
 
     def __post_init__(self):
         # Batch size: GPU handles bigger batches; CPU stays conservative.
-        if self.device == "cuda":
-            self.embed_batch_size = 128
-        elif self.device == "mps":
-            self.embed_batch_size = 64
-        else:
-            self.embed_batch_size = 32
+        self.embed_batch_size = DEFAULT_EMBED_BATCH_BY_DEVICE.get(
+            self.device, DEFAULT_EMBED_BATCH_BY_DEVICE["cpu"]
+        )
         self.embed_device_label = {
             "cuda": f"GPU (CUDA {self.cuda_version})" if self.cuda_version else "GPU (CUDA)",
             "mps":  "GPU (Apple MPS)",
             "cpu":  "CPU",
         }[self.device]
-
-    def display_lines(self) -> list[str]:
-        """Return Rich-formatted lines for a startup panel."""
-        lines = [
-            f"  [bold]OS[/bold]       [cyan]{self.os_name}[/cyan] {self.os_version}  [dim]{self.arch}[/dim]",
-            f"  [bold]Compute[/bold]  [green]{self.embed_device_label}[/green]"
-            + (f"  [dim]{self.gpu_name}[/dim]" if self.gpu_name else ""),
-            f"  [bold]RAM[/bold]      "
-            + (
-                f"{self.ram_available_gb:.1f} GB free / {self.ram_total_gb:.1f} GB total"
-                if self.ram_total_gb > 0
-                else "[dim]unavailable[/dim]"
-            ),
-            f"  [bold]CPU[/bold]      {self.cpu_cores} logical cores",
-            f"  [bold]Python[/bold]   {self.python_version}",
-        ]
-        return lines
 
 
 # ── Detection helpers ─────────────────────────────────────────────────────────
@@ -108,24 +90,48 @@ def _detect_compute() -> tuple[str, str, str]:
     Returns (device, gpu_name, cuda_version).
     Priority order: CUDA → MPS → CPU
     """
-    try:
-        import torch
-
-        # ── CUDA (NVIDIA / AMD ROCm) ──────────────────────────────────────────
+    if "torch" in sys.modules:
+        torch = sys.modules["torch"]
         if torch.cuda.is_available():
             idx = torch.cuda.current_device()
             gpu_name = torch.cuda.get_device_name(idx)
             cuda_ver = torch.version.cuda or ""
             return "cuda", gpu_name, cuda_ver
 
-        # ── MPS (Apple Silicon) ───────────────────────────────────────────────
         if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            # Apple doesn't expose a simple GPU name via torch; use platform.
-            chip = _get_apple_chip()
-            return "mps", chip, ""
+            return "mps", _get_apple_chip(), ""
 
-    except ImportError:
+        return "cpu", "", ""
+
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.find_spec("torch")
+    if spec is None or not spec.origin:
         logger.debug("torch not installed — defaulting to CPU.")
+        return "cpu", "", ""
+
+    if platform.system() == "Darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+        return "mps", _get_apple_chip(), ""
+
+    lib_dir = Path(spec.origin).parent / "lib"
+    if lib_dir.is_dir() and any(lib_dir.glob("*cuda*")):
+        try:
+            import subprocess
+            from .subprocess_utils import resolve_system_binary, safe_subprocess_env
+
+            nvidia_smi = resolve_system_binary("nvidia-smi")
+            if nvidia_smi:
+                result = subprocess.run(
+                    [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+                    capture_output=True, text=True, timeout=2,
+                    env=safe_subprocess_env(),
+                )
+                first_line = (result.stdout or "").splitlines()[0].strip() if result.stdout else ""
+                if result.returncode == 0 and first_line:
+                    return "cuda", first_line, ""
+        except Exception:
+            pass
 
     return "cpu", "", ""
 
@@ -134,9 +140,15 @@ def _get_apple_chip() -> str:
     """Try to read the Apple chip name from sysctl."""
     try:
         import subprocess
+        from .subprocess_utils import resolve_system_binary, safe_subprocess_env
+
+        sysctl_bin = resolve_system_binary("sysctl")
+        if not sysctl_bin:
+            return "Apple Silicon"
         result = subprocess.run(
-            ["sysctl", "-n", "machdep.cpu.brand_string"],
-            capture_output=True, text=True, timeout=3
+            [sysctl_bin, "-n", "machdep.cpu.brand_string"],
+            capture_output=True, text=True, timeout=3,
+            env=safe_subprocess_env(),
         )
         chip = result.stdout.strip()
         if chip:

@@ -1,85 +1,63 @@
 import os
-import sys
 from pathlib import Path
-import warnings
 import pathspec
 
-warnings.filterwarnings("ignore", category=DeprecationWarning)
+from .constants import (
+    ALWAYS_IGNORE_DIRS,
+    ALWAYS_IGNORE_DIRS_LOWER as _ALWAYS_IGNORE_DIRS_LOWER,
+    ALWAYS_IGNORE_EXTENSIONS,
+    ALWAYS_IGNORE_FILE_PATTERNS,
+    SENSITIVE_FILE_EXTENSIONS,
+    SENSITIVE_FILENAMES,
+)
 
-# Safety net: always skip these during indexing even if .gitignore doesn't list them.
-# None of it is user source, and most of it is huge, so scanning it just wastes time.
-
-ALWAYS_IGNORE_DIRS: set[str] = {
-    # Version control
-    ".git",
-    ".hg",
-    ".svn",
-    ".github",
-    ".vscode",
-    # Codetrace's own data
-    ".codetrace",
-    # JS / Node
-    "node_modules",
-    "bower_components",
-    ".next",
-    ".nuxt",
-    # Python virtualenvs and caches
-    "venv",
-    ".venv",
-    "env",
-    ".env",
-    "__pycache__",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".eggs",
-    # Build and distribution output
-    "dist",
-    "build",
-    "out",
-    "_build",
-    # Mobile development folders
-    ".expo",
-    ".kotlin",
-    "Pods",
-    # Editor / IDE config
-    ".idea",
-    ".vs",
-    # Go / Rust / PHP / Ruby dependency dirs
-    "vendor",
-    "target",
-    # Misc
-    "coverage",
-    ".cache",
-    ".tox",
-    ".nox",
-}
-
-
-# Extensions that are never source and should never be scanned, indexed, or
-# snapshotted, even if they somehow slip past language detection.
-ALWAYS_IGNORE_EXTENSIONS: set[str] = {
-    ".pdf",
-}
+__all__ = [
+    "ALWAYS_IGNORE_DIRS",
+    "ALWAYS_IGNORE_EXTENSIONS",
+    "ALWAYS_IGNORE_FILE_PATTERNS",
+    "SENSITIVE_FILE_EXTENSIONS",
+    "SENSITIVE_FILENAMES",
+    "is_always_ignored_path",
+    "read_gitignore",
+]
 
 
 def _is_always_ignored(dir_name: str) -> bool:
     """
     True if ``dir_name`` should be skipped during scanning.
 
-    We skip anything in ``ALWAYS_IGNORE_DIRS``, plus any dot-directory. Dot-dirs
-    (.git, .venv, .pytest_cache, .idea, .vscode, .mypy_cache, …) are nearly always
-    tooling folders rather than user source, so catching them by prefix saves us
-    from having to enumerate every one.
+    We skip anything in ``ALWAYS_IGNORE_DIRS`` (case-insensitively), plus any
+    dot-directory. Dot-dirs (.git, .venv, .pytest_cache, .idea, .vscode,
+    .mypy_cache, …) are nearly always tooling folders rather than user source,
+    so catching them by prefix saves us from having to enumerate every one.
     """
     if dir_name.startswith("."):
         return True
-    return dir_name in ALWAYS_IGNORE_DIRS
+    return dir_name.lower() in _ALWAYS_IGNORE_DIRS_LOWER
 
 
 def _is_always_ignored_file(file_name: str) -> bool:
-    """Return True if a file should be skipped during scanning (by extension)."""
-    return Path(file_name).suffix.lower() in ALWAYS_IGNORE_EXTENSIONS
+    """Return True if a file should be skipped during scanning (secrets, keys, binaries)."""
+    name = Path(file_name).name.lower()
+    if name in SENSITIVE_FILENAMES or name.startswith(".env."):
+        return True
+    if name.startswith("id_rsa") or name.startswith("id_ed25519"):
+        return True
+    suffix = Path(name).suffix.lower()
+    return suffix in ALWAYS_IGNORE_EXTENSIONS or suffix in SENSITIVE_FILE_EXTENSIONS
+
+
+def is_always_ignored_path(rel_path: str) -> bool:
+    """
+    Return True if ``rel_path`` traverses an always-ignored directory or names
+    an always-ignored/sensitive file (case-insensitively).
+    """
+    parts = Path(rel_path).parts
+    if not parts:
+        return False
+    if any(_is_always_ignored(part) for part in parts[:-1]):
+        return True
+    return _is_always_ignored_file(parts[-1])
 
 
 def _scope_gitignore_pattern(line: str, rel_dir: str) -> str:
@@ -151,5 +129,9 @@ def read_gitignore(root_dir="."):
             # A .gitignore we can't read just gets skipped.
             pass
 
-    spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
+    # Append secret/credential file rules last so repo .gitignore negations
+    # cannot re-enable indexing of secrets.
+    patterns.extend(ALWAYS_IGNORE_FILE_PATTERNS)
+
+    spec = pathspec.PathSpec.from_lines("gitignore", patterns)
     return spec

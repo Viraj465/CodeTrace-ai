@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 # No LangChain here — the tool schemas further down are just plain dicts.
 
@@ -19,12 +18,65 @@ from typing import Optional
 from ..graph.builder import CodeGraph
 from ...backend.vector_store import VectorStore
 from ..database.sync_manager import SyncManager
+from ..index_sync import wait_for_background_sync
+from ..subprocess_utils import (
+    resolve_system_binary as _resolve_system_binary,
+    safe_subprocess_env as _safe_subprocess_env,
+)
+from .tool_schemas import create_anthropic_tool_schemas, create_tool_schemas
+from .verify_gate import active_inspection_ledger
+from .write_guard import (
+    _BLOCKED_WRITE_DIRS,
+    _BLOCKED_WRITE_EXTENSIONS,
+    _BLOCKED_WRITE_FILENAMES,
+    _WIN32_RESERVED_NAMES,
+    _pending_writes,
+    _validate_write_target,
+    clear_pending_writes,
+    dedupe_pending_writes,
+    find_pending_write,
+    get_pending_writes,
+    propose_write_impl,
+    replace_pending_writes,
+    summarize_file_blast_radius,
+    write_file_impl,
+)
+
+__all__ = [
+    "_BLOCKED_WRITE_DIRS",
+    "_BLOCKED_WRITE_EXTENSIONS",
+    "_BLOCKED_WRITE_FILENAMES",
+    "_WIN32_RESERVED_NAMES",
+    "_pending_writes",
+    "_validate_write_target",
+    "analyze_impact_impl",
+    "clear_pending_writes",
+    "create_anthropic_tool_schemas",
+    "create_tool_schemas",
+    "dedupe_pending_writes",
+    "dispatch_tool",
+    "find_pending_write",
+    "get_pending_writes",
+    "get_symbol_relations_impl",
+    "git_diff_impl",
+    "grep_codebase_impl",
+    "inspect_index_impl",
+    "propose_write_impl",
+    "read_file_impl",
+    "replace_pending_writes",
+    "search_codebase_impl",
+    "summarize_file_blast_radius",
+    "write_file_impl",
+]
 
 
 
 
 def search_codebase_impl(vector_store: VectorStore, query: str) -> str:
     """Search the indexed codebase for symbols semantically related to the query."""
+    # If a background embedding job just started from a recent write, wait briefly
+    # so semantic search never returns stale pre-edit vectors; 0ns when already idle.
+    wait_for_background_sync(timeout=5.0)
     docs = vector_store.hybrid_search(query)
     if not docs:
         hint = inspect_index_impl(query=query, limit=20)
@@ -74,15 +126,16 @@ def _resolve_symbol_or_error(graph: CodeGraph, symbol_id: str) -> tuple[str | No
 
 
 def get_symbol_relations_impl(graph: CodeGraph, symbol_id: str) -> str:
-    """Get structural relationships (callers + dependencies) of a symbol."""
+    """Get structural relationships (callers + dependencies + owned methods) of a symbol."""
     symbol_id, error = _resolve_symbol_or_error(graph, symbol_id)
     if error:
         return error
 
     callers      = graph.get_callers(symbol_id)
     dependencies = graph.get_dependencies(symbol_id)
+    owned        = graph.get_owned_methods(symbol_id)
 
-    if not callers and not dependencies:
+    if not callers and not dependencies and not owned:
         return f"Symbol '{symbol_id}' is in the graph but has no callers or dependencies."
 
     lines = [f"Relations for: {symbol_id}\n"]
@@ -94,58 +147,102 @@ def get_symbol_relations_impl(graph: CodeGraph, symbol_id: str) -> str:
         lines.append("Calls / depends on:")
         for d in dependencies[:15]:
             lines.append(f"  → {d}")
+    if owned:
+        lines.append("Defines methods:")
+        for m in owned[:20]:
+            lines.append(f"  • {m}")
     return "\n".join(lines)
 
 
-def read_file_impl(file_path: str, max_lines: int = 200) -> str:
-    """Read file contents from the index DB snapshot (no direct filesystem reads)."""
-    db_dir = Path.cwd() / ".codetrace"
-    if not db_dir.exists():
-        return "Index DB not found. Run 'codetrace index .' first."
+def read_file_impl(file_path: str, max_lines: int = 400, start_line: int = 1) -> str:
+    """Read file contents from staged writes or the index DB snapshot."""
+    # Safeguard against path traversal before consulting staged writes or index DB.
+    p = Path(file_path)
+    if not p.is_absolute():
+        p = Path.cwd() / file_path
+    root = Path.cwd().resolve()
+    resolved = p.resolve()
+    # Use is_relative_to (not str.startswith) so a sibling dir like
+    # 'project-secret' can't pass the check for root 'project'.
+    if not resolved.is_relative_to(root):
+        return f"Blocked: cannot read outside project root ({root})"
 
-    try:
-        sync = SyncManager(db_dir=str(db_dir))
-        
-        # Safeguard against path traversal
-        p = Path(file_path)
-        if not p.is_absolute():
-            p = Path.cwd() / file_path
-        root = Path.cwd().resolve()
-        resolved = p.resolve()
-        # Use is_relative_to (not str.startswith) so a sibling dir like
-        # 'project-secret' can't pass the check for root 'project'.
-        if not resolved.is_relative_to(root):
-            return f"Blocked: cannot read outside project root ({root})"
+    staged = find_pending_write(resolved)
+    if staged is not None:
+        snap = {
+            "filepath": staged["file_path"],
+            "content": staged["content"],
+            "line_count": len(staged["content"].splitlines()),
+            "is_truncated": False,
+        }
+        source_label = "staged pending write"
+    else:
+        db_dir = Path.cwd() / ".codetrace"
+        if not db_dir.exists():
+            return "Index DB not found. Run 'codetrace index .' first."
 
-        # Look the snapshot up by the SAME validated path used by the check
-        # above — not the raw input. Snapshots are keyed by absolute path at
-        # index time, so try that exact key first, then the project-relative
-        # path (which get_file_snapshot matches on a directory boundary).
-        snap = sync.get_file_snapshot(str(resolved)) or sync.get_file_snapshot(
-            str(resolved.relative_to(root))
-        )
-    except Exception as e:
-        return f"Error reading snapshot DB: {e}"
+        try:
+            sync = SyncManager(db_dir=str(db_dir))
+            # Look the snapshot up by the SAME validated path used by the check
+            # above — not the raw input. Snapshots are keyed by absolute path at
+            # index time, so try that exact key first, then the project-relative
+            # path (which get_file_snapshot matches on a directory boundary).
+            snap = sync.get_file_snapshot(str(resolved)) or sync.get_file_snapshot(
+                str(resolved.relative_to(root))
+            )
+        except Exception as e:
+            return f"Error reading snapshot DB: {e}"
+        source_label = "from index DB"
 
     if not snap:
         return (
             f"File not found in indexed snapshots: {file_path}. "
-            "Re-index if this file is new or was excluded."
+            "Re-index if this file is new or been removed."
         )
 
     lines = snap["content"].splitlines()
+    try:
+        max_lines = max(1, min(int(max_lines), 2000))
+    except (TypeError, ValueError):
+        max_lines = 400
+    try:
+        start_line = max(1, int(start_line))
+    except (TypeError, ValueError):
+        start_line = 1
+
+    total_lines = len(lines)
+    start_idx = min(start_line - 1, total_lines)
+    end_idx = min(start_idx + max_lines, total_lines)
+    selected = lines[start_idx:end_idx]
+
+    try:
+        rel_display = Path(snap["filepath"]).resolve().relative_to(root).as_posix()
+    except ValueError:
+        rel_display = Path(snap["filepath"]).as_posix()
+
+    width = len(str(max(1, end_idx)))
+    preview = "\n".join(
+        f"{ln_no:>{width}} | {ln}"
+        for ln_no, ln in enumerate(selected, start=start_idx + 1)
+    )
+
     # Two independent truncations, both worth surfacing:
     #   snapshot_truncated  → the stored snapshot was capped at index time (size limit)
-    #   output_truncated    → this read is capped to max_lines for context budget
-    output_truncated = len(lines) > max_lines
-    preview = "\n".join(lines[:max_lines])
-    header = f"--- {Path(snap['filepath']).name} ({snap['line_count']} lines, from index DB) ---\n"
+    #   output_truncated    → this read is capped to start_line..end_idx for context budget
+    output_truncated = end_idx < total_lines or start_idx > 0
+    range_info = (
+        f"lines {start_idx + 1}-{end_idx} of {snap['line_count']}"
+        if selected and output_truncated
+        else f"{snap['line_count']} lines"
+    )
+    header = f"--- {rel_display} ({range_info}, {source_label}) ---\n"
     footer_lines = []
     if snap["is_truncated"]:
         footer_lines.append("... (snapshot truncated during indexing due to size limit)")
-    if output_truncated:
+    if end_idx < total_lines:
         footer_lines.append(
-            f"... (output truncated, showing first {max_lines} of {len(lines)} lines)"
+            f"... (output truncated, showing lines {start_idx + 1}-{end_idx} of {total_lines}; "
+            f"pass start_line={end_idx + 1} to read further)"
         )
     footer = f"\n{chr(10).join(footer_lines)}" if footer_lines else ""
     return header + preview + footer
@@ -238,162 +335,76 @@ def analyze_impact_impl(graph: CodeGraph, symbol_id: str) -> str:
 
     return "\n".join(lines)
 
+def grep_codebase_impl(
+    pattern: str,
+    path_filter: str = "",
+    is_regex: bool = False,
+    case_sensitive: bool = True,
+    max_results: int = 100,
+) -> str:
+    """Exact substring or regex search across indexed SQLite file snapshots."""
+    if not pattern or not pattern.strip():
+        return "Error: 'pattern' cannot be empty."
 
-def write_file_impl(file_path: str, content: str, project_root: str | None = None) -> str:
-    """Write content to a file. Creates parent directories if needed.
-    Used directly by MCP server (IDEs have their own confirmation UX)."""
-    p = Path(file_path)
-    if not p.is_absolute():
-        p = Path.cwd() / file_path
+    db_dir = Path.cwd() / ".codetrace"
+    if not db_dir.exists():
+        return "Index DB not found. Run 'codetrace index .' first."
 
-    # Block writes outside the project root.
-    if project_root:
-        root = Path(project_root).resolve()
-        # is_relative_to avoids the str.startswith prefix-collision flaw
-        # (e.g. 'project-secret' matching root 'project').
-        if not p.resolve().is_relative_to(root):
-            return f"Blocked: cannot write outside project root ({root})"
-
-    # Block binary files.
-    blocked_extensions = {".exe", ".dll", ".so", ".pyc", ".pyo", ".class", ".o"}
-    if p.suffix.lower() in blocked_extensions:
-        return f"Blocked: cannot write binary file ({p.suffix})"
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        compiled = re.compile(pattern if is_regex else re.escape(pattern), flags)
+    except re.error as e:
+        return f"Invalid regex pattern '{pattern}': {e}. Retry with is_regex=false for literal search."
 
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
-        return f"Successfully wrote {len(content)} characters to {p}"
-    except Exception as e:
-        return f"Error writing file: {e}"
-
-_pending_writes: list[dict] = []
-
-
-def get_pending_writes() -> list[dict]:
-    """Return all queued write proposals."""
-    return list(_pending_writes)
-
-
-def clear_pending_writes() -> None:
-    """Clear the pending writes queue."""
-    _pending_writes.clear()
-
-
-def replace_pending_writes(pending: list[dict]) -> None:
-    """Replace pending write queue (used for batch processing across turns)."""
-    _pending_writes.clear()
-    _pending_writes.extend(pending)
-
-
-def propose_write_impl(file_path: str, content: str) -> str:
-    """Generate a diff preview and queue the write for user confirmation.
-    Does NOT write to disk — the CLI asks the user first."""
-    import difflib
-
-    p = Path(file_path)
-    if not p.is_absolute():
-        p = Path.cwd() / file_path
-
-    # Refuse to even propose a write outside the project. The approval prompt is
-    # a second line of defence, not the only one — the model reads repo content
-    # it didn't write, and that content can try to steer it at ~/.bashrc & co.
-    root = Path.cwd().resolve()
-    if not p.resolve().is_relative_to(root):
-        return f"Blocked: cannot write outside project root ({root})"
-
-    # Perform safety checks.
-    blocked_extensions = {".exe", ".dll", ".so", ".pyc", ".pyo", ".class", ".o"}
-    if p.suffix.lower() in blocked_extensions:
-        return f"Blocked: cannot write binary file ({p.suffix})"
-
-    # Read the existing file for the diff, or leave empty if it is a new file.
-    if p.exists() and p.is_file():
-        try:
-            old_content = p.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            old_content = ""
-    else:
-        old_content = ""
-
-    # Generate a unified diff.
-    old_lines = old_content.splitlines(keepends=True)
-    new_lines = content.splitlines(keepends=True)
-    diff = list(difflib.unified_diff(
-        old_lines, new_lines,
-        fromfile=f"a/{p.name}",
-        tofile=f"b/{p.name}",
-        lineterm="",
-    ))
-
-    # Queue the pending write.
-    _pending_writes.append({
-        "file_path": str(p),
-        "content": content,
-        "diff": diff,
-        "is_new_file": not p.exists(),
-    })
-
-    # Return a summary to the agent.
-    if not p.exists():
-        return (
-            f"Proposed: CREATE new file {p.name} ({len(content)} chars). "
-            f"Awaiting user confirmation."
+        sync = SyncManager(db_dir=str(db_dir))
+        root = Path.cwd().resolve()
+        literal_hint = pattern if (not is_regex and case_sensitive) else ""
+        rows = sync.iter_snapshots_for_grep(
+            path_filter=path_filter,
+            literal_hint=literal_hint,
         )
+    except Exception as e:
+        return f"Error searching snapshot DB: {e}"
 
-    additions = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
-    deletions = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
-    return (
-        f"Proposed: MODIFY {p.name} (+{additions} -{deletions} lines). "
-        f"Awaiting user confirmation."
+    matches: list[str] = []
+    total_matches = 0
+    matched_files = 0
+
+    for filepath, content in rows:
+        file_had_match = False
+        # Display clean project-relative POSIX path for citations (e.g. src/core/agents/tools.py:82)
+        try:
+            rel_path = Path(filepath).resolve().relative_to(root).as_posix()
+        except ValueError:
+            rel_path = Path(filepath).as_posix()
+
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            if compiled.search(line):
+                total_matches += 1
+                file_had_match = True
+                if len(matches) < max_results:
+                    snippet = line.strip()
+                    if len(snippet) > 240:
+                        snippet = snippet[:240] + "…"
+                    matches.append(f"{rel_path}:{line_no}: {snippet}")
+        if file_had_match:
+            matched_files += 1
+
+    if not matches:
+        scope = f" in '{path_filter}'" if path_filter else ""
+        return f"No matches found for '{pattern}'{scope} in indexed snapshots."
+
+    header = (
+        f"Grep results for '{pattern}' — {total_matches} match(es) across {matched_files} file(s):\n"
     )
-
-
-def summarize_file_blast_radius(graph: CodeGraph, file_path: str, max_files: int = 12) -> str:
-    """
-    Given a file about to be edited, list the OTHER files that contain symbols
-    transitively depending on this file's symbols — i.e. the files that may also
-    need coordinated changes.
-
-    Returned as a compact, agent-readable block so the model proposes edits for
-    the whole blast radius in one batch instead of one file at a time.
-    """
-    target = Path(file_path).as_posix().lstrip("./")
-    target_name = Path(file_path).name
-
-    affected: dict[str, int] = {}
-    matched_any = False
-    for node_id, data in graph.direct_graph.nodes(data=True):
-        node_file = data.get("file", "")
-        if not node_file:
-            continue
-        node_posix = Path(node_file).as_posix()
-        # Precise match: same relative path (separator-normalized) or path suffix.
-        if not (node_posix == target or node_posix.endswith(f"/{target}")):
-            continue
-        matched_any = True
-        for dep in graph.get_all_downstream_dependents(node_id):
-            dep_file = dep.get("file")
-            if dep_file and Path(dep_file).as_posix() != node_posix:
-                affected[dep_file] = affected.get(dep_file, 0) + 1
-
-    if not matched_any:
-        # File not indexed as a symbol owner (e.g. brand-new file) — nothing to report.
-        return ""
-    if not affected:
-        return "Blast radius: no downstream dependent files found for this file."
-
-    ranked = sorted(affected.items(), key=lambda kv: (-kv[1], kv[0]))
-    lines = ["Blast radius — dependent files that may also need coordinated edits:"]
-    for f, count in ranked[:max_files]:
-        lines.append(f"  - {f} ({count} dependent symbol(s))")
-    if len(ranked) > max_files:
-        lines.append(f"  - ... and {len(ranked) - max_files} more file(s)")
-    lines.append(
-        "Review each with analyze_impact / get_symbol_relations and, if they "
-        "need changes, propose write_file for them in THIS batch."
-    )
-    return "\n".join(lines)
-
+    footer = ""
+    if total_matches > max_results:
+        footer = (
+            f"\n... (showing first {max_results} of {total_matches} matches; "
+            f"narrow with 'path_filter' or a more specific pattern)"
+        )
+    return header + "\n".join(matches) + footer
 
 def git_diff_impl(target: str = "HEAD") -> str:
     """Run git diff on the project (cwd) and return the output.
@@ -408,7 +419,17 @@ def git_diff_impl(target: str = "HEAD") -> str:
       - a branch name → diff against that branch
     """
     try:
-        cmd = ["git", "-C", str(Path.cwd().resolve()), "diff"]
+        git_bin = _resolve_system_binary("git")
+        if not git_bin:
+            return "git is not installed or not in PATH."
+
+        cmd = [
+            git_bin,
+            "-c", "core.fsmonitor=false",
+            "-C", str(Path.cwd().resolve()),
+            "diff",
+            "--no-ext-diff",
+        ]
 
         # Block malicious flag injections.
         if target != "--staged" and target.startswith("-"):
@@ -426,6 +447,7 @@ def git_diff_impl(target: str = "HEAD") -> str:
             capture_output=True,
             text=True,
             timeout=15,
+            env=_safe_subprocess_env(),
         )
         if result.returncode != 0:
             return f"git diff failed: {result.stderr.strip()}"
@@ -447,165 +469,6 @@ def git_diff_impl(target: str = "HEAD") -> str:
 
 
 
-# OpenAI-compatible tool schemas.
-# These plain JSON schemas stand in for the old LangChain decorators and work
-# with any standard chat-completions API.
-
-
-def create_tool_schemas() -> list[dict]:
-    """Build OpenAI-compatible tool schemas for the chat completions API."""
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "search_codebase",
-                "description": (
-                    "Search the indexed codebase for code symbols semantically related to the query. "
-                    "Use this tool whenever you need to find relevant functions, classes, or code snippets. "
-                    "The query should be a natural language description of what you are looking for. "
-                    "Returns matching code snippets with file paths and symbol names."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Natural language search query."}
-                    },
-                    "required": ["query"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "inspect_index",
-                "description": (
-                    "Inspect index DB coverage and list indexed files. "
-                    "Use this before high-level architecture questions to confirm what files "
-                    "are available in the index. query is optional path/keyword filter."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "Optional path or keyword filter."},
-                        "limit": {"type": "integer", "description": "Max files to return (default: 50)."},
-                    },
-                    "required": [],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "get_symbol_relations",
-                "description": (
-                    "Get the structural relationships of a code symbol in the dependency graph. "
-                    "Use this to understand what a symbol calls (dependencies) and what calls it (callers). "
-                    "The symbol_id is typically 'filepath:qualified_name', e.g. "
-                    "'src/backend/vector_store.py:VectorStore.add_symbol'."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "symbol_id": {"type": "string", "description": "Symbol ID in 'filepath:qualified_name' format."}
-                    },
-                    "required": ["symbol_id"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": (
-                    "Read the full contents of a source file by its path. "
-                    "Use this when you need to see imports, constants, or full context that "
-                    "semantic search only partially returned. "
-                    "Returns indexed file content from the DB snapshot."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "file_path": {"type": "string", "description": "Relative or absolute file path."},
-                        "max_lines": {"type": "integer", "description": "Max lines to return (default: 200)."},
-                    },
-                    "required": ["file_path"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "analyze_impact",
-                "description": (
-                    "Find all downstream dependents of a symbol — everything that would "
-                    "be affected if this symbol changes. "
-                    "Use this for impact analysis, e.g. 'If I change function X, what breaks?'"
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "symbol_id": {"type": "string", "description": "Symbol ID in 'filepath:qualified_name' format."}
-                    },
-                    "required": ["symbol_id"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "description": (
-                    "Propose a file change for user approval. The change will NOT be applied "
-                    "until the user confirms it. Use this to fix bugs, refactor code, or generate "
-                    "new files. Content should be the COMPLETE file content (not a diff)."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "file_path": {"type": "string", "description": "Relative path to the file."},
-                        "content": {"type": "string", "description": "Complete file content to write."},
-                    },
-                    "required": ["file_path", "content"],
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "git_diff",
-                "description": (
-                    "Show git diff for the current project. "
-                    "target can be: 'HEAD' (all uncommitted changes), '--staged', 'HEAD~1' (last commit), "
-                    "or a branch name to compare against."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "target": {"type": "string", "description": "Diff target (default: 'HEAD'). Options: 'HEAD' (all uncommitted changes), '--staged', 'HEAD~1', or a branch name."},
-                    },
-                    "required": [],
-                },
-            },
-        },
-    ]
-
-
-def create_anthropic_tool_schemas() -> list[dict]:
-    """
-    Convert OpenAI tool schemas to Anthropic format.
-    Anthropic uses 'input_schema' instead of 'parameters' and doesn't wrap
-    in {"type": "function", "function": {...}}.
-    """
-    return [
-        {
-            "name": schema["function"]["name"],
-            "description": schema["function"]["description"],
-            "input_schema": schema["function"]["parameters"],
-        }
-        for schema in create_tool_schemas()
-    ]
-
-
 def dispatch_tool(
     tool_name: str,
     tool_args: dict,
@@ -617,7 +480,9 @@ def dispatch_tool(
     it produces. Same job the old LangChain @tool closures did, minus the framework.
     """
     def _propose_write_with_radius() -> str:
-        result = propose_write_impl(tool_args["file_path"], tool_args["content"])
+        result = propose_write_impl(tool_args["file_path"], tool_args["content"], graph=graph)
+        if not result.startswith("Proposed:"):
+            return result
         # Tack the blast radius onto the result so the model sees the dependent
         # files and can propose their edits in the same turn instead of one by one.
         try:
@@ -631,11 +496,21 @@ def dispatch_tool(
     dispatchers = {
         "search_codebase":      lambda: search_codebase_impl(vector_store, tool_args["query"]),
         "get_symbol_relations": lambda: get_symbol_relations_impl(graph, tool_args["symbol_id"]),
-        "read_file":            lambda: read_file_impl(tool_args["file_path"], tool_args.get("max_lines", 200)),
+        "read_file":            lambda: read_file_impl(
+            tool_args["file_path"],
+            tool_args.get("max_lines", 400),
+            tool_args.get("start_line", 1),
+        ),
         "inspect_index":        lambda: inspect_index_impl(tool_args.get("query", ""), tool_args.get("limit", 50)),
         "analyze_impact":       lambda: analyze_impact_impl(graph, tool_args["symbol_id"]),
         "write_file":           _propose_write_with_radius,
         "git_diff":             lambda: git_diff_impl(tool_args.get("target", "HEAD")),
+        "grep_codebase":        lambda: grep_codebase_impl(
+                    pattern=tool_args["pattern"],
+                    path_filter=tool_args.get("path_filter", ""),
+                    is_regex=bool(tool_args.get("is_regex", False)),
+                    case_sensitive=bool(tool_args.get("case_sensitive", True)),
+        ),
     }
 
     dispatcher = dispatchers.get(tool_name)
@@ -643,6 +518,10 @@ def dispatch_tool(
         return f"Unknown tool: {tool_name}"
 
     try:
-        return dispatcher()
+        out = dispatcher()
+        ledger = active_inspection_ledger()
+        if ledger is not None and tool_name != "write_file":
+            ledger.record_tool_observation(tool_name, tool_args, out, Path.cwd().resolve(), graph=graph)
+        return out
     except Exception as e:
         return f"Tool '{tool_name}' failed: {e}"

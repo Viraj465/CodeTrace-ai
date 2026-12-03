@@ -6,18 +6,12 @@ folder-level dependency map of the codebase. Two pieces: a force-directed graph
 of folders wired together by cross-folder call edges, and a click-to-open sidebar
 that lists a folder's files, symbols, and connections.
 """
+import html as _html
 import json
 
+from ..constants import VIZ_TYPE_COLORS as TYPE_COLORS
 
-# Type-to-color palette, kept in sync with the copy on the JavaScript side.
-TYPE_COLORS = {
-    "function": "#22d3ee",
-    "class":    "#fb923c",
-    "method":   "#34d399",
-    "module":   "#a78bfa",
-    "variable": "#fbbf24",
-    "unknown":  "#64748b",
-}
+__all__ = ["TYPE_COLORS", "render"]
 
 
 def render(data: dict) -> str:
@@ -29,13 +23,18 @@ def render(data: dict) -> str:
     :returns: Complete HTML string (utf-8 safe, self-contained)
     """
     json_str = json.dumps(data, ensure_ascii=False)
-    # Escape "</" so a string in the data can't accidentally close the <script> tag.
-    json_str = json_str.replace("</", "<\\/")
+    # Escape '<', '>', '&' so strings in the data cannot close <script> or inject HTML.
+    json_str = (
+        json_str.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
+    safe_project_name = _html.escape(str(data.get("projectName", "Project")), quote=True)
 
-    html = _TEMPLATE
-    html = html.replace("__DATA_JSON__", json_str)
-    html = html.replace("__PROJECT_NAME__", data.get("projectName", "Project"))
-    return html
+    rendered = _TEMPLATE
+    rendered = rendered.replace("__DATA_JSON__", json_str)
+    rendered = rendered.replace("__PROJECT_NAME__", safe_project_name)
+    return rendered
 
 
 # HTML Template
@@ -46,9 +45,6 @@ _TEMPLATE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CodeTrace — __PROJECT_NAME__</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 /* Reset & Design Tokens */
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
@@ -255,11 +251,22 @@ html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(
 <div id="tooltip"></div>
 
 <!-- D3.js -->
-<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
 /* CodeTrace Architecture: Folder Dependency Map */
 (function () {
 "use strict";
+
+function makeEl(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function clearEl(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
 
 /* 1. Data and Constants */
 var DATA = __DATA_JSON__;
@@ -292,11 +299,21 @@ fEdges.forEach(function(e) {
 });
 
 /* 3. Stats Bar */
-document.getElementById("stats").innerHTML =
-  '<div><span class="stat-val">' + DATA.totalFolders  + '</span>folders</div>' +
-  '<div><span class="stat-val">' + DATA.totalFiles    + '</span>files</div>' +
-  '<div><span class="stat-val">' + DATA.totalSymbols  + '</span>symbols</div>' +
-  '<div><span class="stat-val">' + DATA.totalConnections + '</span>cross-folder calls</div>';
+(function () {
+  var statsEl = document.getElementById("stats");
+  clearEl(statsEl);
+  [
+    [DATA.totalFolders, "folders"],
+    [DATA.totalFiles, "files"],
+    [DATA.totalSymbols, "symbols"],
+    [DATA.totalConnections, "cross-folder calls"],
+  ].forEach(function (pair) {
+    var item = makeEl("div");
+    item.appendChild(makeEl("span", "stat-val", Number(pair[0]) || 0));
+    item.appendChild(document.createTextNode(pair[1]));
+    statsEl.appendChild(item);
+  });
+})();
 
 /* 4. SVG Setup */
 var container = document.getElementById("canvas");
@@ -502,15 +519,29 @@ nodeEls.on("mouseover", function(ev, d) {
     return(sid===d.id||tid===d.id)?1:0.04;
   });
 
-  // Tooltip
+  // Tooltip (DOM-constructed via textContent to prevent XSS)
   var types = d.types || {};
-  var breakdown = Object.keys(types).sort(function(a,b){return types[b]-types[a]})
-    .map(function(t){
-      return '<span style="color:'+(TYPE_COLORS[t]||TYPE_COLORS.unknown)+'">&#9679;</span> '+types[t]+' '+t+(types[t]>1?'s':'');
-    }).join("<br>");
-  tooltipEl.innerHTML = '<div class="tt-title">'+d.name+'/</div>'
-    +'<div class="tt-row"><span class="tt-val">'+d.fileCount+'</span> files &middot; <span class="tt-val">'+d.symbolCount+'</span> symbols</div>'
-    +'<div class="tt-break">'+breakdown+'</div>';
+  clearEl(tooltipEl);
+  tooltipEl.appendChild(makeEl("div", "tt-title", String(d.name || "") + "/"));
+
+  var rowEl = makeEl("div", "tt-row");
+  rowEl.appendChild(makeEl("span", "tt-val", Number(d.fileCount) || 0));
+  rowEl.appendChild(document.createTextNode(" files \u00B7 "));
+  rowEl.appendChild(makeEl("span", "tt-val", Number(d.symbolCount) || 0));
+  rowEl.appendChild(document.createTextNode(" symbols"));
+  tooltipEl.appendChild(rowEl);
+
+  var breakEl = makeEl("div", "tt-break");
+  Object.keys(types).sort(function(a,b){return types[b]-types[a]})
+    .forEach(function(t, idx){
+      if (idx > 0) breakEl.appendChild(document.createElement("br"));
+      var dot = makeEl("span", null, "\u25CF");
+      dot.style.color = TYPE_COLORS[t] || TYPE_COLORS.unknown;
+      breakEl.appendChild(dot);
+      var cnt = Number(types[t]) || 0;
+      breakEl.appendChild(document.createTextNode(" " + cnt + " " + String(t) + (cnt > 1 ? "s" : "")));
+    });
+  tooltipEl.appendChild(breakEl);
   tooltipEl.classList.add("visible");
   positionTooltip(ev);
 })
@@ -531,14 +562,36 @@ edgePaths.on("mouseover", function(ev, d) {
   var calls = d.calls || [];
   var srcId = typeof d.source==="object"?d.source.id:d.source;
   var tgtId = typeof d.target==="object"?d.target.id:d.target;
-  var list = calls.slice(0,6).map(function(c){
-    return c.sourceFile+':<b>'+c.sourceName+'</b> <span style="color:#22d3ee">\u2192</span> '+c.targetFile+':<b>'+c.targetName+'</b>';
-  }).join("<br>");
-  var more = calls.length>6 ? '<div style="color:var(--muted);margin-top:3px">+'+(calls.length-6)+' more</div>' : '';
 
-  tooltipEl.innerHTML = '<div class="tt-title">'+srcId+' \u2192 '+tgtId+'</div>'
-    +'<div class="tt-row"><span class="tt-val">'+d.weight+'</span> calls</div>'
-    +'<div class="tt-break" style="font-family:var(--mono);font-size:11px">'+list+'</div>'+more;
+  clearEl(tooltipEl);
+  tooltipEl.appendChild(makeEl("div", "tt-title", String(srcId) + " \u2192 " + String(tgtId)));
+  var rowEl = makeEl("div", "tt-row");
+  rowEl.appendChild(makeEl("span", "tt-val", Number(d.weight) || 0));
+  rowEl.appendChild(document.createTextNode(" calls"));
+  tooltipEl.appendChild(rowEl);
+
+  var breakEl = makeEl("div", "tt-break");
+  breakEl.style.fontFamily = "var(--mono)";
+  breakEl.style.fontSize = "11px";
+  calls.slice(0, 6).forEach(function(c, idx){
+    if (idx > 0) breakEl.appendChild(document.createElement("br"));
+    breakEl.appendChild(document.createTextNode(String(c.sourceFile || "") + ":"));
+    breakEl.appendChild(makeEl("b", null, c.sourceName || ""));
+    breakEl.appendChild(document.createTextNode(" "));
+    var arr = makeEl("span", null, "\u2192");
+    arr.style.color = "#22d3ee";
+    breakEl.appendChild(arr);
+    breakEl.appendChild(document.createTextNode(" " + String(c.targetFile || "") + ":"));
+    breakEl.appendChild(makeEl("b", null, c.targetName || ""));
+  });
+  tooltipEl.appendChild(breakEl);
+
+  if (calls.length > 6) {
+    var moreEl = makeEl("div", null, "+" + (calls.length - 6) + " more");
+    moreEl.style.color = "var(--muted)";
+    moreEl.style.marginTop = "3px";
+    tooltipEl.appendChild(moreEl);
+  }
   tooltipEl.classList.add("visible");
   positionTooltip(ev);
 })
@@ -582,15 +635,21 @@ function openSidebar(folder) {
 
   // Type chips
   var types = folder.types || {};
-  sbTypes.innerHTML = Object.keys(types).sort(function(a,b){return types[b]-types[a]})
-    .map(function(t) {
-      return '<div class="sb-type-chip"><div class="dot" style="background:'
-        +(TYPE_COLORS[t]||TYPE_COLORS.unknown)+'"></div><span class="val">'
-        +types[t]+'</span> '+t+(types[t]>1?'s':'')+'</div>';
-    }).join("");
+  clearEl(sbTypes);
+  Object.keys(types).sort(function(a,b){return types[b]-types[a]})
+    .forEach(function(t) {
+      var chip = makeEl("div", "sb-type-chip");
+      var dot = makeEl("div", "dot");
+      dot.style.background = TYPE_COLORS[t] || TYPE_COLORS.unknown;
+      chip.appendChild(dot);
+      var cnt = Number(types[t]) || 0;
+      chip.appendChild(makeEl("span", "val", cnt));
+      chip.appendChild(document.createTextNode(" " + String(t) + (cnt > 1 ? "s" : "")));
+      sbTypes.appendChild(chip);
+    });
 
-  // Build sections
-  var html = "";
+  // Build sections safely via DOM APIs
+  clearEl(sbBody);
 
   // Connections
   var outgoing = fEdges.filter(function(e){
@@ -600,57 +659,68 @@ function openSidebar(folder) {
     return (typeof e.target==="object"?e.target.id:e.target) === folder.id;
   });
 
+  function appendConnRow(parent, leftName, rightName, edge) {
+    var conn = makeEl("div", "sb-conn");
+    conn.addEventListener("click", function() { conn.classList.toggle("expanded"); });
+    conn.appendChild(makeEl("span", "sb-conn-folder", leftName));
+    conn.appendChild(makeEl("span", "sb-conn-arrow", "\u2192"));
+    conn.appendChild(makeEl("span", "sb-conn-folder", rightName));
+    conn.appendChild(makeEl("span", "sb-conn-badge", (Number(edge.weight) || 0) + " calls"));
+
+    var details = makeEl("div", "sb-conn-details");
+    (edge.calls || []).forEach(function(c) {
+      var callRow = makeEl("div", "sb-conn-call");
+      callRow.appendChild(document.createTextNode(String(c.sourceFile || "") + ":" + String(c.sourceName || "") + " "));
+      callRow.appendChild(makeEl("span", "arr", "\u2192"));
+      callRow.appendChild(document.createTextNode(" " + String(c.targetFile || "") + ":" + String(c.targetName || "")));
+      details.appendChild(callRow);
+    });
+    conn.appendChild(details);
+    parent.appendChild(conn);
+  }
+
   if (outgoing.length || incoming.length) {
-    html += '<div class="sb-section"><div class="sb-section-title">Dependencies</div>';
+    var depSec = makeEl("div", "sb-section");
+    depSec.appendChild(makeEl("div", "sb-section-title", "Dependencies"));
     outgoing.forEach(function(e) {
       var tid = typeof e.target==="object"?e.target.id:e.target;
-      var callsHtml = (e.calls||[]).map(function(c){
-        return '<div class="sb-conn-call">'+c.sourceFile+':'+c.sourceName
-          +' <span class="arr">\u2192</span> '+c.targetFile+':'+c.targetName+'</div>';
-      }).join("");
-      html += '<div class="sb-conn" onclick="this.classList.toggle(\'expanded\')">'
-        +'<span class="sb-conn-folder">'+folder.name+'</span>'
-        +'<span class="sb-conn-arrow">\u2192</span>'
-        +'<span class="sb-conn-folder">'+tid+'</span>'
-        +'<span class="sb-conn-badge">'+e.weight+' calls</span>'
-        +'<div class="sb-conn-details">'+callsHtml+'</div></div>';
+      appendConnRow(depSec, folder.name, tid, e);
     });
     incoming.forEach(function(e) {
       var sid = typeof e.source==="object"?e.source.id:e.source;
-      var callsHtml = (e.calls||[]).map(function(c){
-        return '<div class="sb-conn-call">'+c.sourceFile+':'+c.sourceName
-          +' <span class="arr">\u2192</span> '+c.targetFile+':'+c.targetName+'</div>';
-      }).join("");
-      html += '<div class="sb-conn" onclick="this.classList.toggle(\'expanded\')">'
-        +'<span class="sb-conn-folder">'+sid+'</span>'
-        +'<span class="sb-conn-arrow">\u2192</span>'
-        +'<span class="sb-conn-folder">'+folder.name+'</span>'
-        +'<span class="sb-conn-badge">'+e.weight+' calls</span>'
-        +'<div class="sb-conn-details">'+callsHtml+'</div></div>';
+      appendConnRow(depSec, sid, folder.name, e);
     });
-    html += '</div>';
+    sbBody.appendChild(depSec);
   }
 
   // Files
   var folderFiles = files.filter(function(f){return f.folder === folder.id});
   if (folderFiles.length) {
-    html += '<div class="sb-section"><div class="sb-section-title">Files</div>';
+    var fileSec = makeEl("div", "sb-section");
+    fileSec.appendChild(makeEl("div", "sb-section-title", "Files"));
     folderFiles.forEach(function(f) {
       var syms = f.symbols || [];
-      var symsHtml = syms.map(function(s) {
-        return '<div class="sb-symbol"><div class="sb-sym-dot" style="background:'
-          +(TYPE_COLORS[s.type]||TYPE_COLORS.unknown)+'"></div>'
-          +'<span>'+s.name+'</span><span class="sb-sym-type">'+s.type+'</span></div>';
-      }).join("");
-      html += '<div class="sb-file" onclick="this.classList.toggle(\'expanded\')">'
-        +'<div class="sb-file-name">'+f.name+'</div>'
-        +'<div class="sb-file-meta">'+syms.length+' symbol'+(syms.length!==1?'s':'')+'</div>'
-        +'<div class="sb-symbols">'+symsHtml+'</div></div>';
+      var fileEl = makeEl("div", "sb-file");
+      fileEl.addEventListener("click", function() { fileEl.classList.toggle("expanded"); });
+      fileEl.appendChild(makeEl("div", "sb-file-name", f.name));
+      fileEl.appendChild(makeEl("div", "sb-file-meta", syms.length + " symbol" + (syms.length !== 1 ? "s" : "")));
+
+      var symsEl = makeEl("div", "sb-symbols");
+      syms.forEach(function(s) {
+        var symRow = makeEl("div", "sb-symbol");
+        var dot = makeEl("div", "sb-sym-dot");
+        dot.style.background = TYPE_COLORS[s.type] || TYPE_COLORS.unknown;
+        symRow.appendChild(dot);
+        symRow.appendChild(makeEl("span", null, s.name));
+        symRow.appendChild(makeEl("span", "sb-sym-type", s.type));
+        symsEl.appendChild(symRow);
+      });
+      fileEl.appendChild(symsEl);
+      fileSec.appendChild(fileEl);
     });
-    html += '</div>';
+    sbBody.appendChild(fileSec);
   }
 
-  sbBody.innerHTML = html;
   sidebar.classList.add("open");
 }
 

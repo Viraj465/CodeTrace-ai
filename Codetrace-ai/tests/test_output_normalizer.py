@@ -170,10 +170,67 @@ class TestQualityChecker:
     def test_detect_uncited_definitive_claims(self):
         text = "The function is implemented in the auth module"
         is_ok, issues = QualityChecker.check_fact_vs_inference_separation(text)
-        
-        # Should flag this as a definitive claim without citation
-        # (Note: may not trigger if far from any citation)
-        assert isinstance(issues, list)
+
+        assert not is_ok
+        assert len(issues) >= 1
+
+
+class TestEvidenceLabels:
+    """Test Governed Pipeline Protocol label checks."""
+
+    def test_confirmed_requires_citation(self):
+        good = "**CONFIRMED** — `login` calls `verify` (`src/auth.py:42`)."
+        ok_good, counts_good, issues_good = QualityChecker.check_evidence_labels(good)
+        assert ok_good and counts_good["confirmed"] == 1 and issues_good == []
+
+        bad = "**CONFIRMED** — `login` calls `verify`."
+        ok_bad, counts_bad, issues_bad = QualityChecker.check_evidence_labels(bad)
+        assert not ok_bad and counts_bad["confirmed"] == 1 and len(issues_bad) == 1
+
+    def test_inferred_requires_basis_and_unresolved_is_clean(self):
+        text = (
+            "- **INFERRED** — Based on the call pattern, `login` is the entry point.\n"
+            "- [UNRESOLVED] — The index lacks `payments/`."
+        )
+        ok, counts, issues = QualityChecker.check_evidence_labels(text)
+        assert ok
+        assert counts == {"confirmed": 0, "inferred": 1, "unresolved": 1}
+        assert issues == []
+
+        bare_inf = "INFERRED: `login` is the entry point."
+        ok_bare, _, issues_bare = QualityChecker.check_evidence_labels(bare_inf)
+        assert not ok_bare and len(issues_bare) == 1
+
+        # Marked INFERRED / UNRESOLVED lines are not double-flagged by generic heuristic
+        sep_ok, sep_issues = QualityChecker.check_fact_vs_inference_separation(text)
+        assert sep_ok and sep_issues == []
+
+    def test_labels_inside_code_fences_are_ignored(self):
+        text = "```markdown\nCONFIRMED — uncited example\n```"
+        ok, counts, issues = QualityChecker.check_evidence_labels(text)
+        assert ok and counts == {"confirmed": 0, "inferred": 0, "unresolved": 0} and issues == []
+
+
+class TestCitationVerification:
+    """Test index verification for extracted file:line citations."""
+
+    def test_verify_citations_and_quality_report(self):
+        snapshots = {
+            "src/auth.py": {"filepath": "src/auth.py", "line_count": 50, "is_truncated": False},
+        }
+        text = (
+            "## Summary\n"
+            "**CONFIRMED** — Calls `verify` (`src/auth.py:42`), "
+            "ghost (`src/missing.py:10`), overflow (`src/auth.py:999`)."
+        )
+        report = OutputNormalizer().get_quality_report(
+            text, query_type="explanation", snapshot_lookup=lambda p: snapshots.get(p)
+        )
+        assert report["evidence_label_ok"] is True
+        assert report["evidence_labels"]["confirmed"] == 1
+        assert len(report["citation_issues"]) == 2
+        assert any("src/missing.py" in i for i in report["citation_issues"])
+        assert any("out of range" in i for i in report["citation_issues"])
 
 
 class TestOutputNormalizer:
