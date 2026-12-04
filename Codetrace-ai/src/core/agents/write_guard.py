@@ -46,7 +46,15 @@ def _validate_write_target(file_path: str, project_root: Optional[str]) -> Path:
         raise ValueError("Blocked: drive-relative file path is not allowed")
 
     raw_rel_parts = raw.parts[1:] if raw.anchor else raw.parts
-    for part in raw_rel_parts:
+    # Split on both '/' and '\' so Windows-style backslash paths (e.g.
+    # ".git.\hooks\pre-commit") are inspected segment-by-segment on POSIX too.
+    raw_segments = [
+        seg
+        for part in raw_rel_parts
+        for seg in part.replace("\\", "/").split("/")
+        if seg
+    ]
+    for part in raw_segments:
         if ":" in part:
             raise ValueError(f"Blocked: alternate data stream / colon not allowed in path ({part})")
         if part not in (".", "..") and part != part.rstrip(". "):
@@ -78,7 +86,13 @@ def _validate_write_target(file_path: str, project_root: Optional[str]) -> Path:
     if not rel.parts:
         raise ValueError("Blocked: invalid target file path")
 
-    for part in rel.parts:
+    rel_segments = [
+        seg
+        for part in rel.parts
+        for seg in part.replace("\\", "/").split("/")
+        if seg
+    ]
+    for part in rel_segments:
         if ":" in part:
             raise ValueError(f"Blocked: alternate data stream / colon not allowed in path ({part})")
         if part != part.rstrip(". "):
@@ -87,8 +101,9 @@ def _validate_write_target(file_path: str, project_root: Optional[str]) -> Path:
         if stem in _WIN32_RESERVED_NAMES:
             raise ValueError(f"Blocked: reserved Windows device name in path ({part})")
 
-    rel_parts = [part.rstrip(". ").lower() for part in rel.parts]
-    name = resolved.name.rstrip(". ").lower()
+    rel_parts = [part.rstrip(". ").lower() for part in rel_segments]
+    leaf_name = rel_segments[-1] if rel_segments else resolved.name
+    name = leaf_name.rstrip(". ").lower()
     suffix = Path(name).suffix.lower()
 
     if any(
@@ -98,7 +113,7 @@ def _validate_write_target(file_path: str, project_root: Optional[str]) -> Path:
         raise ValueError(f"Blocked: cannot write to protected path ({rel.as_posix()})")
 
     if name in _BLOCKED_WRITE_FILENAMES or name.startswith("id_rsa") or name.startswith("id_ed25519"):
-        raise ValueError(f"Blocked: cannot write to protected file ({resolved.name})")
+        raise ValueError(f"Blocked: cannot write to protected file ({leaf_name})")
 
     if suffix in _BLOCKED_WRITE_EXTENSIONS:
         raise ValueError(f"Blocked: cannot write protected/binary file ({suffix})")
