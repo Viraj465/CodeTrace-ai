@@ -6,7 +6,7 @@
   <a href="https://pypi.org/project/codetrace-ai/"><img src="https://img.shields.io/pypi/v/codetrace-ai?color=orange&label=PyPI&logo=pypi&logoColor=white" alt="PyPI Version"/></a>
   <a href="https://pepy.tech/projects/codetrace-ai"><img src="https://static.pepy.tech/badge/codetrace-ai" alt="Total Downloads"/></a>
   <a href="https://pepy.tech/projects/codetrace-ai"><img src="https://static.pepy.tech/badge/codetrace-ai/month" alt="Monthly Downloads"/></a>
-  <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License"/></a>
+  <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/stargazers"><img src="https://img.shields.io/github/stars/Viraj465/CodeTrace-ai?style=social" alt="GitHub Stars"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/issues"><img src="https://img.shields.io/github/issues/Viraj465/CodeTrace-ai" alt="Open Issues"/></a>
   <a href="https://github.com/Viraj465/CodeTrace-ai/pulls"><img src="https://img.shields.io/github/issues-pr/Viraj465/CodeTrace-ai" alt="Open Pull Requests"/></a>
@@ -37,6 +37,16 @@
 
 ## 🎥 See it in Action
 
+<p align="center">
+  <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/Images/codetrace-v1.1.0-demo.mp4">
+    <img src="https://raw.githubusercontent.com/Viraj465/CodeTrace-ai/main/Images/codetrace-v1.1.0-demo.gif" alt="CodeTrace v1.1.0 Demo — Cloud BYOK (OpenRouter DeepSeek) vs Local Offline (Ollama qwen3.5:4b)" width="900"/>
+  </a>
+  <br/>
+  <sub><strong>CodeTrace v1.1.0 Showcase</strong> — Live blast-radius trace comparing Cloud BYOK (<code>openrouter / deepseek/deepseek-v4.1-flash</code>) and 100% air-gapped Local Ollama (<code>qwen3.5:4b --offline</code>). <a href="https://github.com/Viraj465/CodeTrace-ai/blob/main/Images/codetrace-v1.1.0-demo.mp4">Watch / download full 1080p MP4 with audio</a>.</sub>
+</p>
+
+### Full Walkthrough (YouTube)
+
 [![Watch Demo](https://img.youtube.com/vi/2RbFVw-wfgE/0.jpg)](https://youtu.be/2RbFVw-wfgE)
 
 ---
@@ -57,7 +67,7 @@ CodeTrace moves AI coding from **guessing** to **governed, deterministic executi
 
 ## 🚀 Installation
 
-Requires **Python 3.10–3.12**
+Requires **Python 3.11–3.12**
 
 ```bash
 pip install codetrace-ai
@@ -67,7 +77,7 @@ uv pip install codetrace-ai
 ```
 
 > [!NOTE]
-> Python 3.14 may have compatibility issues with some dependencies. Python 3.10–3.12 is recommended for the best experience. GPU users should ensure CUDA is installed.
+> Python 3.13+ may have compatibility issues with some dependencies. Python 3.11–3.12 is required. GPU users should ensure CUDA is installed.
 
 ---
 
@@ -231,8 +241,9 @@ Codetrace can operate **100% offline** with zero external dependencies:
 | `codetrace set-model-limits` | Pin `--context-window` / `--max-output-tokens` for the configured cloud model |
 | `codetrace register-mcp [PATH]` | Re-register the MCP server with Claude Code, Cursor and VS Code for a project |
 | `codetrace visualize` | Generate an interactive HTML architecture graph |
-| `codetrace history` | List all past chat sessions for the current project |
+| `codetrace history` | List all past chat sessions for the current project (`--search <query>` searches messages) |
 | `codetrace export <ID>` | Export a chat session to Markdown |
+| `codetrace eval [PATH]` | Run deterministic structural verification evals across indexed symbols |
 
 **Flags:**
 
@@ -252,17 +263,20 @@ Codetrace can operate **100% offline** with zero external dependencies:
 
 ## 🤖 Agentic Tool Suite
 
-The AI has access to 7 specialized tools it invokes autonomously:
+The AI has access to 8 specialized tools it invokes autonomously:
 
 | Tool | What it does |
 |------|-------------|
 | `search_codebase` | Hybrid semantic search (BGE + E5 + RRF + FlashRank reranker) |
+| `grep_codebase` | Exact literal or regex search over indexed file snapshots |
 | `get_symbol_relations` | Graph traversal — see callers and dependencies of any symbol |
 | `analyze_impact` | Blast radius — find every downstream symbol affected by a change |
-| `read_file` | Read full file content from the indexed DB snapshot |
-| `write_file` | Propose a code change with a diff preview for your approval |
+| `read_file` | Read numbered lines from the indexed DB snapshot |
+| `write_file` | Propose a code change (with AST, import & constraint verification) for your approval |
 | `inspect_index` | List all indexed files and DB coverage metadata |
 | `git_diff` | Run a safe, injection-protected `git diff` |
+
+*(The MCP server also exposes `verify_edit` for dry-run pre-write verification.)*
 
 ---
 
@@ -270,7 +284,7 @@ The AI has access to 7 specialized tools it invokes autonomously:
 
 `codetrace init` **automatically** registers the MCP server for **Claude Code**, **Cursor**, and **VS Code** in the project's own config files — `.mcp.json`, `.cursor/mcp.json`, and `.vscode/mcp.json` — so each project's server points at that project's index. Existing entries in those files are kept; a file that isn't plain JSON (for example, one with comments) is left untouched and reported so you can add the entry by hand. Re-run `codetrace register-mcp` any time. These files contain absolute paths for your machine, so you may want to keep them out of version control.
 
-Your IDE instantly gains access to all 7 tools above for in-editor AI assistance.
+Your IDE instantly gains access to all 8 tools above plus `verify_edit` for in-editor AI assistance.
 
 ### Running the MCP Server directly via CLI
 
@@ -322,6 +336,17 @@ your-project/
 ---
 
 ## 🆕 Changelog
+
+### v1.1.0 — December 2026
+- ✅ **NEW:** `grep_codebase` tool — exact literal and regex search over indexed snapshots in both CLI agent and MCP server
+- ✅ **NEW:** **Verify-Before-Write Gate & `.codetrace/constraints.yaml`** — validates Tree-sitter syntax, local relative imports, read-only/layer/pattern constraints, and prior blast-radius inspection before staging edits (`verify_edit` also exposed in MCP)
+- ✅ **NEW:** **Browser Patch Review Studio** — local loopback (`127.0.0.1`) PR-style unified/split diff reviewer with blast-radius risk pills and per-file approval (set `CODETRACE_DIFF_MODE=terminal` for terminal fallback)
+- ✅ **NEW:** **`codetrace eval`** — deterministic structural verification harness (citation precision, blast-radius hit rate, abstention accuracy, loop-guard metrics)
+- ✅ **NEW:** **Trajectory Watchdog** — blocks duplicate tool calls and stops stagnant rounds to synthesize an answer
+- ✅ **NEW:** `codetrace history --search <query>` full-text search across past chat sessions (with SQLite WAL mode)
+- ✅ **NEW:** **Two-Tier Background Index Sync** — `write_file` updates snapshots and `CodeGraph` immediately and syncs vector embeddings in the background
+- ✅ **NEW:** Automatic Ollama manifest discovery & auto-launch for custom `OLLAMA_MODELS` directories, plus 2-line loading indicator with micro-learning tips (`CODETRACE_NO_TIPS=1` to disable)
+- ✅ **IMPROVED:** Modular CLI/agent architecture, strict Python 3.11–3.12 packaging with `torch>=2.13.0`, and expanded test suite
 
 ### v1.0.3 — September 2026
 - ✅ **NEW:** `codetrace mcp [PATH]` — start the MCP server (stdio) straight from the CLI, and `codetrace register-mcp` to (re)register it per project for Claude Code, Cursor and VS Code
@@ -381,4 +406,4 @@ We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## 📄 License
 
-MIT License — Copyright (c) 2026 Viraaj Sawant. See [LICENSE](LICENSE) for details.
+Apache License 2.0 — Copyright 2026 Viraj Sawant. See [LICENSE](LICENSE) for details.

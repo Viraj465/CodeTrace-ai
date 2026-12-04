@@ -77,6 +77,6 @@ Wait for the maintainers to review (we try to respond within 48 hours!).
 
 📜 License
 
-**By contributing to Codetrace-ai, you agree that your contributions will be licensed under the MIT License.**
+**By contributing to Codetrace-ai, you agree that your contributions will be licensed under the Apache License 2.0.**
 
 Happy Tracing!

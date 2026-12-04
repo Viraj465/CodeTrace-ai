@@ -12,6 +12,24 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
+from ...constants import (
+    CLASS_NODE_TYPES,
+    FUNCTION_NODE_TYPES,
+    FUNCTION_VALUE_TYPES as _FUNCTION_VALUE_TYPES,
+    IDENTIFIER_NODE_TYPES,
+)
+
+__all__ = [
+    "CLASS_NODE_TYPES",
+    "FUNCTION_NODE_TYPES",
+    "QUERY_DIR",
+    "node_text",
+    "get_identifier_from_children",
+    "find_parent_of_type",
+    "build_qualified_name",
+    "resolve_enclosing_function",
+]
+
 
 
 def node_text(node, source_code: bytes) -> str:
@@ -26,16 +44,8 @@ def get_identifier_from_children(node, source_code: bytes) -> Optional[str]:
     Many languages store names as child identifiers.
     This function extracts the first meaningful identifier found.
     """
-    identifier_types = {
-        "identifier",
-        "type_identifier",
-        "field_identifier",
-        "property_identifier",
-        "name",
-    }
-
     for child in node.children:
-        if child.type in identifier_types:
+        if child.type in IDENTIFIER_NODE_TYPES:
             return node_text(child, source_code)
 
     return None
@@ -54,47 +64,7 @@ def find_parent_of_type(node, target_types: Iterable[str]):
     return None
 
 
-def extract_name_from_definition(node, source_bytes: bytes) -> Optional[str]:
-    """
-    Extract the identifier name from a function or class node.
-    """
-    for child in node.children:
-        if "identifier" in child.type:
-            return node_text(child, source_bytes)
-    return None
-
-
-def climb_to_root(node):
-    """
-    Traverse the AST to reach the root node. Useful for debugging.
-    """
-    while node.parent is not None:
-        node = node.parent
-    return node
-
-
-CLASS_NODE_TYPES = {
-    "class_declaration",
-    "type_declaration",
-    "struct_specifier",
-}
-
-FUNCTION_NODE_TYPES = {
-    "function_declaration",
-    "function_definition",
-    "method_definition",
-    "method_declaration",
-}
-
 QUERY_DIR = Path(__file__).parent / "queries"
-
-# Values that make a JS/TS `variable_declarator` a function definition.
-_FUNCTION_VALUE_TYPES = {
-    "arrow_function",
-    "function_expression",
-    "function",
-    "generator_function",
-}
 
 
 def _is_word_char(ch: str) -> bool:
@@ -341,16 +311,3 @@ def resolve_enclosing_function(
         language_name=language_name,
         class_node_types=class_node_types,
     )
-
-def debug_path_to_root(node):
-    """
-    Return the AST type chain from the node to the root.
-    """
-    types = []
-    current = node
-
-    while current is not None:
-        types.append(current.type)
-        current = current.parent
-
-    return " -> ".join(types)

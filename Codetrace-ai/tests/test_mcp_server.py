@@ -4,9 +4,9 @@ import codetrace_mcp.server as mcp_server
 
 @pytest.mark.asyncio
 async def test_mcp_tools_registered():
-    """Verify that all 7 MCP tools are defined and registered on the server."""
+    """Verify that all 9 MCP tools are defined and registered on the server."""
     tools = await mcp_server.app.list_tools()
-    assert len(tools) == 7
+    assert len(tools) == 9
     tool_names = {t.name for t in tools}
     expected_names = {
         "search_codebase",
@@ -14,6 +14,8 @@ async def test_mcp_tools_registered():
         "get_symbol_relations",
         "read_file",
         "analyze_impact",
+        "grep_codebase",
+        "verify_edit",
         "write_file",
         "git_diff",
     }

@@ -7,30 +7,10 @@ from tree_sitter import Language, Parser, Query, QueryCursor
 
 # Relative imports here so IDEs (Pyrefly, Pylance) resolve them correctly inside the package.
 from .ast_utility import build_qualified_name, resolve_enclosing_function
+from ...constants import LANGUAGE_MODULES
 from ...file_extension import EXTENSIONS_MAP
 
-
-LANGUAGE_MODULES: dict[str, tuple[str, str, str]] = {
-    "python": ("tree_sitter_python", "tree-sitter-python", "language"),
-    "javascript": ("tree_sitter_javascript", "tree-sitter-javascript", "language"),
-    "typescript": ("tree_sitter_typescript", "tree-sitter-typescript", "language_typescript"),
-    "tsx": ("tree_sitter_typescript", "tree-sitter-typescript", "language_tsx"),
-    "java": ("tree_sitter_java", "tree-sitter-java", "language"),
-    "go": ("tree_sitter_go", "tree-sitter-go", "language"),
-    "c": ("tree_sitter_c", "tree-sitter-c", "language"),
-    "cpp": ("tree_sitter_cpp", "tree-sitter-cpp", "language"),
-    "rust": ("tree_sitter_rust", "tree-sitter-rust", "language"),
-    "php": ("tree_sitter_php", "tree-sitter-php", "language"),
-    "html": ("tree_sitter_html", "tree-sitter-html", "language"),
-    "json": ("tree_sitter_json", "tree-sitter-json", "language"),
-    "css": ("tree_sitter_css", "tree-sitter-css", "language"),
-    # New languages
-    "c_sharp": ("tree_sitter_c_sharp", "tree-sitter-c-sharp", "language"),
-    "swift": ("tree_sitter_swift", "tree-sitter-swift", "language"),
-    "kotlin": ("tree_sitter_kotlin", "tree-sitter-kotlin", "language"),
-    "bash": ("tree_sitter_bash", "tree-sitter-bash", "language"),
-    # "dart": ("tree_sitter_dart_orchard", "tree-sitter-dart-orchard", "language"),
-}
+__all__ = ["CodeParser", "LANGUAGE_MODULES"]
 
 
 class CodeParser:
@@ -54,7 +34,6 @@ class CodeParser:
         self._query_lock = threading.Lock()
 
         self.supported_languages = set(LANGUAGE_MODULES.keys())
-        self.supported_languages.update({p.stem for p in self.query_dir.glob("*.scm")})
         self.default_language = self._get_language(self.default_language_name)
         self.default_parser = self._get_parser(self.default_language_name)
 

@@ -81,10 +81,11 @@ Supported providers: `groq`, `openai`, `anthropic`, `gemini`, `ollama`
 
 ### `codetrace history`
 
-List all past chat sessions for the current project.
+List all past chat sessions for the current project, or search messages.
 
 ```bash
 codetrace history
+codetrace history --search "auth"
 ```
 
 Output:
@@ -129,6 +130,18 @@ codetrace mcp /path/to/project          # start MCP server on a specific project
 ```
 
 The server speaks MCP over **stdio** — your IDE launches it and talks over stdin/stdout, so there is no host or port. Use `codetrace register-mcp [PATH]` to (re)write the IDE config for a project.
+
+### `codetrace eval [PATH]`
+
+Run deterministic structural verification evals (citation precision, blast radius, abstention) against an indexed repository.
+
+```bash
+codetrace eval .
+codetrace eval . --suite evals.yaml --limit 10 --output report.json
+codetrace eval . --offline
+```
+
+---
 
 ### `codetrace set-ctx [TOKENS] [--backoff F]` · `set-default-ctx <TOKENS>` · `set-model-limits`
 
@@ -176,10 +189,12 @@ codetrace chat --offline
 
 After running `init`, your IDE will automatically see these tools:
 - `search_codebase` — semantic code search
+- `grep_codebase` — exact literal / regex search over indexed snapshots
 - `get_symbol_relations` — call graph analysis
 - `read_file` — read source files
 - `analyze_impact` — blast radius analysis
-- `write_file` — propose code changes
+- `verify_edit` — dry-run AST, import, constraint, and blast-radius verification
+- `write_file` — write code changes with index sync & blast-radius summary
 - `git_diff` — view recent changes
 
 No manual configuration needed.

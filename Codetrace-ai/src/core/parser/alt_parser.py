@@ -16,27 +16,21 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from ...constants import (
+    ALT_EXTENSIONS_MAP,
+    DOCKERFILE_BASENAMES,
+    DOCKERFILE_CALL_INSTRUCTIONS as _DOCKERFILE_CALL_INSTRUCTIONS,
+    DOCKERFILE_SYMBOL_INSTRUCTIONS as _DOCKERFILE_SYMBOL_INSTRUCTIONS,
+)
+
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Registry: extension → language name (mirrors EXTENSIONS_MAP in file_extension.py)
-# ---------------------------------------------------------------------------
-
-ALT_EXTENSIONS_MAP: dict[str, str] = {
-    ".yaml": "yaml",
-    ".yml":  "yaml",
-    ".toml": "toml",
-    ".sql":  "sql",
-    # Dockerfile has no extension; handled by basename matching in language_for_file
-}
-
-# Dockerfile basenames that should trigger dockerfile parsing
-DOCKERFILE_BASENAMES: frozenset[str] = frozenset({
-    "dockerfile",
-    "dockerfile.dev",
-    "dockerfile.prod",
-    "dockerfile.test",
-})
+__all__ = [
+    "ALT_EXTENSIONS_MAP",
+    "DOCKERFILE_BASENAMES",
+    "language_for_file",
+    "extract_symbols_and_calls",
+]
 
 
 def language_for_file(file_path: str) -> Optional[str]:
@@ -109,18 +103,7 @@ def _parse_toml(content: str) -> tuple[list[dict], list[dict]]:
     """
     Walk the top-level section names of a TOML document as "property" symbols.
     """
-    try:
-        import tomllib  # Python 3.11+
-    except ImportError:
-        try:
-            import tomli as tomllib  # type: ignore  # backport for 3.10
-        except ImportError:
-            logger.warning(
-                "tomllib is unavailable and tomli is not installed.\n"
-                "Install the backport with: pip install tomli\n"
-                "TOML files will not be indexed."
-            )
-            return [], []
+    import tomllib
 
     symbols: list[dict] = []
     try:
@@ -203,12 +186,6 @@ def _parse_sql(content: str) -> tuple[list[dict], list[dict]]:
 # ---------------------------------------------------------------------------
 # Dockerfile parser  (regex / line-by-line)
 # ---------------------------------------------------------------------------
-
-# Dockerfile instructions that are semantically meaningful for indexing
-_DOCKERFILE_SYMBOL_INSTRUCTIONS = frozenset({
-    "FROM", "ARG", "ENV", "LABEL", "EXPOSE", "VOLUME", "ENTRYPOINT", "CMD",
-})
-_DOCKERFILE_CALL_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
 
 _INSTRUCTION_RE = re.compile(
     r"^\s*(?P<instruction>[A-Z]+)\s+(?P<rest>.+)", re.IGNORECASE

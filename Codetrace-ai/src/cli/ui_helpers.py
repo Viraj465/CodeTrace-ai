@@ -1,11 +1,62 @@
-﻿import colorsys
+import colorsys
 from collections import OrderedDict
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from rich.panel import Panel
+from rich.progress import ProgressColumn, Task
 from rich.prompt import Prompt
 from rich.text import Text
+
+from ..core.system_info import get_system_info
+
+
+class GradientBarColumn(ProgressColumn):
+    """A sleek progress bar that transitions from yellow to orange."""
+
+    def __init__(self, bar_width: int = 40):
+        self.bar_width = bar_width
+        super().__init__()
+
+    def render(self, task: "Task") -> Text:
+        total = task.total if task.total is not None else 100
+        progress = task.completed / total if total > 0 else 0
+
+        hue = 0.15 - (progress * 0.10)
+        r, g, b = colorsys.hsv_to_rgb(max(0.0, hue), 0.9, 1.0)
+        hex_color = f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
+
+        filled = int(self.bar_width * progress)
+        empty = self.bar_width - filled
+
+        return Text.assemble(
+            ("[", "dim"),
+            ("\u2500" * filled, f"bold {hex_color}"),
+            ("\u2500" * empty, "dim white"),
+            ("]", "dim"),
+            (f" {int(progress * 100)}%", f"bold {hex_color}"),
+        )
+
+
+def print_system_info_panel(console) -> None:
+    """Print a compact system environment panel."""
+    sys_info = get_system_info()
+    device_color = {"cuda": "green", "mps": "green", "cpu": "yellow"}.get(sys_info.device, "white")
+    lines = [
+        f"  [bold]OS[/bold]       [cyan]{sys_info.os_name}[/cyan]  [dim]{sys_info.os_version}  {sys_info.arch}[/dim]",
+        f"  [bold]Compute[/bold]  [{device_color}]{sys_info.embed_device_label}[/{device_color}]"
+        + (f"  [dim]{sys_info.gpu_name}[/dim]" if sys_info.gpu_name else ""),
+        f"  [bold]RAM[/bold]      {sys_info.ram_available_gb:.1f} GB free / {sys_info.ram_total_gb:.1f} GB total  "
+        f"[dim]· {sys_info.cpu_cores} CPU cores[/dim]",
+    ]
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title="[bold dim]System Environment[/bold dim]",
+            border_style="dim",
+            padding=(0, 1),
+        )
+    )
 
 CODETRACE_LOGO = r"""
  ██████  ██████  ██████  ███████ ████████ ██████   █████   ██████ ███████
@@ -45,10 +96,10 @@ def print_banner(console) -> None:
     console.print(
         "  [dim]Local-first code intelligence — call graphs · blast-radius · semantic search[/dim]"
     )
-    console.print(
-        "  [cyan]Shape Codetrace →[/cyan] "
-        "[underline blue]https://github.com/Viraj465/CodeTrace-ai/discussions/5[/underline blue]\n"
-    )
+    # console.print(
+    #     "  [cyan]Shape Codetrace →[/cyan] "
+    #     "[underline blue]https://github.com/Viraj465/CodeTrace-ai/discussions/5[/underline blue]\n"
+    # )
 
 
 def show_diff_panel(console, pending: dict) -> bool:
@@ -59,22 +110,26 @@ def show_diff_panel(console, pending: dict) -> bool:
 
     from rich.text import Text as RichText
 
+    max_preview_lines = 80
     if is_new:
         content_lines = pending["content"].splitlines()
         title = f"New File: {Path(file_path).name} ({len(content_lines)} lines)"
         diff_text = RichText()
-        # Print the whole file with 1-based line numbers — don't hide anything.
-        width = len(str(len(content_lines))) or 1
-        for i, line in enumerate(content_lines, start=1):
+        width = len(str(min(len(content_lines), max_preview_lines))) or 1
+        for i, line in enumerate(content_lines[:max_preview_lines], start=1):
             diff_text.append(f"{i:>{width}} ", style="dim")
             diff_text.append(f"+ {line}\n", style="green")
+        if len(content_lines) > max_preview_lines:
+            rem = len(content_lines) - max_preview_lines
+            diff_text.append(f"  ... (+{rem} more lines)\n", style="dim")
     else:
         title = f"Proposed Edit: {Path(file_path).name}"
         diff_text = RichText()
-        # Render the full unified diff, git-diff style. The @@ hunk headers carry
-        # the old/new line numbers so you can place every change. Nothing gets
-        # truncated; a big diff just scrolls like `git diff` would.
-        for line in diff_lines:
+        for idx, line in enumerate(diff_lines):
+            if idx >= max_preview_lines:
+                rem = len(diff_lines) - max_preview_lines
+                diff_text.append(f"  ... (+{rem} more diff lines)\n", style="dim")
+                break
             line_clean = line.rstrip("\n").rstrip("\r")
             if line_clean.startswith("+++") or line_clean.startswith("---"):
                 diff_text.append(f"{line_clean}\n", style="bold")

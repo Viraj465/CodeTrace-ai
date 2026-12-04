@@ -1,0 +1,462 @@
+{
+  "version": 1,
+  "verbs": [
+    "Codetracing",
+    "Spelunking",
+    "Sleuthing",
+    "Untangling",
+    "Cogitating",
+    "Percolating",
+    "Combobulating",
+    "Grokking",
+    "Excavating",
+    "Triangulating",
+    "Deciphering",
+    "Noodling",
+    "Rummaging",
+    "Pondering",
+    "Mapping",
+    "Reticulating",
+    "Unspooling",
+    "Distilling",
+    "Scrutinizing",
+    "Tinkering",
+    "Wrangling",
+    "Synthesizing",
+    "Indexing",
+    "Traversing",
+    "Divining",
+    "Unravelling",
+    "Recombobulating",
+    "Burrowing",
+    "Cartographing",
+    "Crystallizing",
+    "Coalescing",
+    "Weaving",
+    "Alchemizing",
+    "Ruminating",
+    "Foraging",
+    "Reconnoitering",
+    "Stitching",
+    "Calibrating",
+    "Simmering",
+    "Marinating",
+    "Brewing",
+    "Deducing",
+    "Probing",
+    "Resolving",
+    "Correlating"
+  ],
+  "tips": [
+    {
+      "text": "Chunk KL or softmax over seq length and cast to bf16 to cut eval VRAM.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "KV-cache grows with batch x seq_len x layers; cap max_new_tokens first.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Enable gradient checkpointing to trade ~20% compute for much lower VRAM.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Wrap inference and eval loops in torch.inference_mode() to skip grad graphs.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Match RAG chunk size to function/class boundaries, not arbitrary line counts.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Treat LLM tool outputs as untrusted input; validate schemas before execution.",
+      "tags": [
+        "ai",
+        "security"
+      ]
+    },
+    {
+      "text": "Keep static system prompts and tool schemas at the top for prefix cache hits.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Cap agent max_steps and token budgets to stop runaway tool-calling loops.",
+      "tags": [
+        "ai",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Pair BM25 keyword search with vector search (hybrid RAG) for exact symbol recall.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Log prompt version, model ID, latency, and token counts on every LLM call.",
+      "tags": [
+        "ai",
+        "devops"
+      ]
+    },
+    {
+      "text": "Use structured outputs (JSON Schema) over regex-parsing markdown responses.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Evaluate RAG retrieval (recall@k) separately from final generation quality.",
+      "tags": [
+        "ai",
+        "testing"
+      ]
+    },
+    {
+      "text": "Truncate huge tool outputs with a match count hint so agents refine queries.",
+      "tags": [
+        "ai"
+      ]
+    },
+    {
+      "text": "Python 3.15: Use `lazy import` at module scope to slash CLI cold-start times.",
+      "tags": [
+        "python"
+      ]
+    },
+    {
+      "text": "Python 3.15: Use `frozendict` for immutable, hashable shared config mappings.",
+      "tags": [
+        "python"
+      ]
+    },
+    {
+      "text": "Python 3.15: Attach the built-in Tachyon profiler to live PIDs without restarts.",
+      "tags": [
+        "python",
+        "devops"
+      ]
+    },
+    {
+      "text": "Python 3.14+: Prefer t-strings over f-strings for safer SQL or HTML templates.",
+      "tags": [
+        "python",
+        "security"
+      ]
+    },
+    {
+      "text": "Avoid mutable defaults like `def f(x=[])`; default to `None` and init inside.",
+      "tags": [
+        "python"
+      ]
+    },
+    {
+      "text": "Use `asyncio.TaskGroup` over `gather` for automatic cancellation on failure.",
+      "tags": [
+        "python",
+        "backend"
+      ]
+    },
+    {
+      "text": "Write to a `.tmp` file then call `Path.replace()` for atomic, crash-safe saves.",
+      "tags": [
+        "python",
+        "backend"
+      ]
+    },
+    {
+      "text": "Add `__slots__` to high-volume Python classes to cut per-instance memory.",
+      "tags": [
+        "python"
+      ]
+    },
+    {
+      "text": "Fix N+1 queries by eager-loading relations or batching IDs with WHERE IN.",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Pool DB and HTTP connections instead of opening a socket per request.",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Use cursor pagination over OFFSET on large tables to keep reads O(log N).",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Make retried mutations idempotent with a client-supplied idempotency key.",
+      "tags": [
+        "backend",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Set explicit connect and read timeouts on every outbound HTTP or RPC call.",
+      "tags": [
+        "backend",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Put equality and high-selectivity columns first in composite B-tree indexes.",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Run `EXPLAIN (ANALYZE, BUFFERS)` to catch seq scans and disk spills early.",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Use covering indexes (`INCLUDE`) to let hot reads run as index-only scans.",
+      "tags": [
+        "backend"
+      ]
+    },
+    {
+      "text": "Use `SELECT ... FOR UPDATE SKIP LOCKED` for safe, lock-free SQL job queues.",
+      "tags": [
+        "backend",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Return 202 Accepted and offload work over 1s to an async background queue.",
+      "tags": [
+        "backend",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Never hold a DB transaction open while awaiting an external HTTP API call.",
+      "tags": [
+        "backend",
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Virtualize lists over 100 rows so the DOM only mounts visible items.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Debounce search inputs and cancel stale fetch requests with AbortController.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Batch DOM reads before writes to prevent forced synchronous layout thrash.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Code-split heavy routes lazily so initial JS bundle parse stays under budget.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Reserve width/height or aspect-ratio on media to eliminate layout shift (CLS).",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Animate `transform` and `opacity` to stay on the GPU compositor thread.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Use `content-visibility: auto` on long offscreen sections to skip layout work.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Always clean up listeners, timers, and observers inside effect teardowns.",
+      "tags": [
+        "frontend"
+      ]
+    },
+    {
+      "text": "Apply backpressure with bounded queues instead of buffering unbounded work.",
+      "tags": [
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Add circuit breakers with jittered exponential backoff on flaky upstreams.",
+      "tags": [
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Use consistent hashing to minimize cache key churn when nodes scale.",
+      "tags": [
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Route read-your-own-writes queries to the primary; replicas lag.",
+      "tags": [
+        "sysdesign",
+        "backend"
+      ]
+    },
+    {
+      "text": "Pair async worker queues with a dead-letter queue for poison messages.",
+      "tags": [
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Add random jitter to cache TTLs to prevent synchronized thundering herds.",
+      "tags": [
+        "sysdesign"
+      ]
+    },
+    {
+      "text": "Propagate a trace/correlation ID across every HTTP hop and queue message.",
+      "tags": [
+        "sysdesign",
+        "devops"
+      ]
+    },
+    {
+      "text": "Use the transactional outbox pattern to emit events atomically with DB writes.",
+      "tags": [
+        "sysdesign",
+        "backend"
+      ]
+    },
+    {
+      "text": "Separate liveness probes (restart) from readiness probes (drain traffic).",
+      "tags": [
+        "sysdesign",
+        "devops"
+      ]
+    },
+    {
+      "text": "Pin base image digests and dependency lockfiles for reproducible builds.",
+      "tags": [
+        "devops"
+      ]
+    },
+    {
+      "text": "Use multi-stage Docker builds to keep compilers out of runtime images.",
+      "tags": [
+        "devops"
+      ]
+    },
+    {
+      "text": "Order Dockerfile layers from least- to most-changed to maximize cache hits.",
+      "tags": [
+        "devops"
+      ]
+    },
+    {
+      "text": "Run container processes as a non-root USER to limit blast radius.",
+      "tags": [
+        "devops",
+        "security"
+      ]
+    },
+    {
+      "text": "Use `git bisect` to binary-search the exact commit that broke a test.",
+      "tags": [
+        "git",
+        "testing"
+      ]
+    },
+    {
+      "text": "Run `git log -S \"symbol\"` to find commits that added or removed a string.",
+      "tags": [
+        "git"
+      ]
+    },
+    {
+      "text": "Always parameterize SQL queries; never format user input into SQL strings.",
+      "tags": [
+        "security",
+        "backend"
+      ]
+    },
+    {
+      "text": "Scrub auth headers, tokens, and .env values before logging or telemetry.",
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "text": "Compare secrets and HMACs with constant-time `hmac.compare_digest`.",
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "text": "Prefer strict allowlists over denylists for redirects, paths, and MIME types.",
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "text": "Assert on observable behavior and contracts, not private implementation details.",
+      "tags": [
+        "testing"
+      ]
+    },
+    {
+      "text": "Use grep_codebase for exact strings/constants; search_codebase for concepts.",
+      "tags": [
+        "codetrace"
+      ]
+    },
+    {
+      "text": "Run analyze_impact before refactoring a symbol to inspect every caller.",
+      "tags": [
+        "codetrace"
+      ]
+    },
+    {
+      "text": "Pass `path_filter` to `grep_codebase` (e.g., `src/auth/`) to cut noisy hits.",
+      "tags": [
+        "codetrace"
+      ]
+    },
+    {
+      "text": "Grep `TODO|FIXME|HACK` with regex enabled to audit tech debt in one pass.",
+      "tags": [
+        "codetrace"
+      ]
+    },
+    {
+      "text": "Use `search_codebase` to locate a module, then `grep_codebase` for exact symbols.",
+      "tags": [
+        "codetrace"
+      ]
+    }
+  ]
+}

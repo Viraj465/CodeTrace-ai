@@ -50,6 +50,13 @@ class QueryType(Enum):
     ARCHITECTURE = "architecture"
 
 
+class EvidenceLabel(Enum):
+    """Evidence grades defined by the Governed Pipeline Protocol."""
+    CONFIRMED = "confirmed"
+    INFERRED = "inferred"
+    UNRESOLVED = "unresolved"
+
+
 def _coerce_query_type(query_type: Union[str, QueryType, None]) -> QueryType:
     """Accept either a QueryType or a string label and return a QueryType."""
     if isinstance(query_type, QueryType):
@@ -76,6 +83,17 @@ _ANY_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 # A path-like token: has an extension, optionally suffixed with :line.
 _PATH_RE = re.compile(r"^(?P<path>[\w./\\-]+\.[A-Za-z0-9_]+)(?::(?P<line>\d+))?$")
+# Extensions treated as real bare-filename citations when no '/' or ':line' is present
+# (avoids mistaking dotted identifiers like `language_model.layers` or `self.config` for files).
+_BARE_FILE_EXTENSIONS = frozenset({
+    "bash", "bat", "c", "cc", "cfg", "cjs", "cmd", "conf", "cpp", "cs", "css",
+    "csv", "cxx", "dart", "dockerfile", "env", "ex", "exs", "go", "gql",
+    "gradle", "graphql", "h", "hpp", "htm", "html", "ini", "java", "js",
+    "json", "jsx", "kt", "kts", "less", "lock", "lua", "md", "mjs", "php",
+    "proto", "ps1", "py", "pyi", "r", "rb", "rs", "rst", "sass", "scala",
+    "scm", "scss", "sh", "sql", "svelte", "swift", "toml", "ts", "tsx",
+    "txt", "vue", "xml", "yaml", "yml", "zig", "zsh",
+})
 # A single-level heading (exactly one leading #).
 _H1_RE = re.compile(r"^#(?!#)[ \t]*", re.MULTILINE)
 # A list bullet using *, +, or -.
@@ -106,10 +124,15 @@ class CitationValidator:
             path_match = _PATH_RE.match(token)
             if not path_match:
                 continue
+            raw_path = path_match.group("path")
             line = path_match.group("line")
+            if "/" not in raw_path and "\\" not in raw_path and line is None:
+                ext = raw_path.rsplit(".", 1)[-1].lower()
+                if ext not in _BARE_FILE_EXTENSIONS:
+                    continue
             citations.append(
                 Citation(
-                    file_path=path_match.group("path"),
+                    file_path=raw_path,
                     line_number=int(line) if line else None,
                 )
             )
@@ -121,6 +144,36 @@ class CitationValidator:
         if line_number is not None:
             return f"`{file_path}:{line_number}`"
         return f"`{file_path}`"
+
+    @staticmethod
+    def verify_citations(citations: List[Citation], snapshot_lookup) -> List[str]:
+        """
+        Verify extracted citations against an index lookup callable
+        (``path -> snapshot dict | None``). Returns deduplicated issues.
+        """
+        if not citations or snapshot_lookup is None:
+            return []
+        issues: List[str] = []
+        seen: set[str] = set()
+        for c in citations:
+            snap = snapshot_lookup(c.file_path)
+            if snap is None:
+                msg = f"Citation not in index: {c.file_path}"
+            elif c.line_number is not None and not snap.get("is_truncated"):
+                line_count = int(snap.get("line_count") or 0)
+                if c.line_number < 1 or (line_count > 0 and c.line_number > line_count):
+                    msg = (
+                        f"Cited line {c.line_number} out of range for "
+                        f"{c.file_path} ({line_count} lines)"
+                    )
+                else:
+                    continue
+            else:
+                continue
+            if msg not in seen:
+                seen.add(msg)
+                issues.append(msg)
+        return issues
 
 
 # Code-block handling
@@ -278,6 +331,59 @@ class QualityChecker:
         score = found / required
         return found >= required, score
 
+    # Explicit Governed Pipeline Protocol label at the start of a line/sentence.
+    _EVIDENCE_LABEL_RE = re.compile(
+        r"^(?:[-*+]\s+|•\s+)?"
+        r"(?:\*\*|__)?(?:\[)?\b(CONFIRMED|INFERRED|UNRESOLVED)\b(?:\])?(?:\*\*|__)?\s*"
+        r"(?:[:\-—]+|\s|$)",
+        re.IGNORECASE,
+    )
+
+    _ABSTENTION_MARKERS = (
+        "insufficient context",
+        "couldn't confirm",
+        "could not confirm",
+        "isn't indexed",
+        "is not indexed",
+        "not indexed",
+        "re-index",
+        "index lacks",
+    )
+
+    @staticmethod
+    def check_evidence_labels(text: str) -> Tuple[bool, dict, List[str]]:
+        """
+        Validate CONFIRMED / INFERRED / UNRESOLVED claims against protocol rules:
+          - CONFIRMED requires a `file` / `file:line` citation in the same segment.
+          - INFERRED requires an inference marker ("based on", ...) or citation.
+          - UNRESOLVED is counted with no extra requirement.
+        """
+        counts = {"confirmed": 0, "inferred": 0, "unresolved": 0}
+        issues: List[str] = []
+        if not text:
+            return True, counts, issues
+
+        clean = _ANY_FENCE_RE.sub("", text)
+        for raw_segment in re.split(r"(?<=[.!?])\s+|\n", clean):
+            segment = raw_segment.strip()
+            if not segment:
+                continue
+            m = QualityChecker._EVIDENCE_LABEL_RE.match(segment)
+            if not m:
+                continue
+            label = m.group(1).lower()
+            counts[label] += 1
+            lowered = segment.lower()
+            has_citation = bool(CitationValidator.extract_citations(segment))
+            has_marker = any(marker in lowered for marker in QualityChecker._INFERENCE_MARKERS)
+
+            if label == EvidenceLabel.CONFIRMED.value and not has_citation:
+                issues.append(f"CONFIRMED claim missing citation: {segment[:60]}")
+            elif label == EvidenceLabel.INFERRED.value and not (has_marker or has_citation):
+                issues.append(f"INFERRED claim missing basis: {segment[:60]}")
+
+        return len(issues) == 0, counts, issues
+
     @staticmethod
     def check_fact_vs_inference_separation(text: str) -> Tuple[bool, List[str]]:
         """
@@ -291,6 +397,11 @@ class QualityChecker:
             if not sentence:
                 continue
             lowered = sentence.lower()
+            label_match = QualityChecker._EVIDENCE_LABEL_RE.match(sentence)
+            if label_match and label_match.group(1).lower() in ("inferred", "unresolved"):
+                continue
+            if any(a in lowered for a in QualityChecker._ABSTENTION_MARKERS):
+                continue
             has_marker = any(m in lowered for m in QualityChecker._INFERENCE_MARKERS)
             has_citation = bool(CitationValidator.extract_citations(sentence))
             is_claim = bool(QualityChecker._CLAIM_RE.search(lowered))
@@ -327,8 +438,12 @@ class OutputNormalizer:
             if stripped.startswith("```"):
                 if not in_code:
                     indent = line[: len(line) - len(stripped)]
-                    lang = CodeBlockFormatter.normalize_language(stripped[3:].strip())
+                    after_ticks = stripped[3:].strip()
+                    parts = after_ticks.split(None, 1)
+                    lang = CodeBlockFormatter.normalize_language(parts[0]) if parts else ""
                     out.append(f"{indent}```{lang}")
+                    if len(parts) > 1:
+                        out.append(parts[1])
                     in_code = True
                 else:
                     out.append(line)
@@ -336,6 +451,12 @@ class OutputNormalizer:
                 continue
 
             if in_code:
+                rstripped = line.rstrip()
+                if rstripped.endswith("```") and len(rstripped.lstrip()) > 3:
+                    out.append(rstripped[:-3].rstrip())
+                    out.append("```")
+                    in_code = False
+                    continue
                 out.append(line)
                 continue
 
@@ -344,11 +465,17 @@ class OutputNormalizer:
             line = _BULLET_RE.sub(r"\1- ", line)
             out.append(line)
 
+        if in_code:
+            out.append("```")
+
         text = MarkdownNormalizer.add_missing_spacing("\n".join(out))
         return text.strip()
 
     def get_quality_report(
-        self, text: str, query_type: Union[str, QueryType] = "general"
+        self,
+        text: str,
+        query_type: Union[str, QueryType] = "general",
+        snapshot_lookup=None,
     ) -> dict:
         """Return a quality/telemetry report for a (usually normalized) answer."""
         qt = _coerce_query_type(query_type)
@@ -357,6 +484,8 @@ class OutputNormalizer:
         has_structure = bool(re.search(r"^#{2,6}\s", text, re.MULTILINE))
         has_enough, citation_score = QualityChecker.check_citation_presence(text, qt)
         fact_ok, fact_issues = QualityChecker.check_fact_vs_inference_separation(text)
+        label_ok, evidence_labels, label_issues = QualityChecker.check_evidence_labels(text)
+        citation_issues = CitationValidator.verify_citations(citations, snapshot_lookup)
 
         quality_score = (
             0.5 * min(citation_score, 1.0)
@@ -372,5 +501,9 @@ class OutputNormalizer:
             "has_enough_citations": has_enough,
             "fact_inference_ok": fact_ok,
             "fact_inference_issues": fact_issues,
+            "evidence_labels": evidence_labels,
+            "evidence_label_ok": label_ok,
+            "evidence_label_issues": label_issues,
+            "citation_issues": citation_issues,
             "tier": self.tier,
         }

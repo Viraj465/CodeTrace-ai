@@ -17,7 +17,12 @@ from src.cli.config_helpers import register_mcp
 from src.cli.project_helpers import clone_repo, repo_cache_dir
 from src.config_io import write_private_json
 from src.core.agents.output_normalizer import OutputNormalizer
-from src.core.agents.tools import clear_pending_writes, get_pending_writes, propose_write_impl
+from src.core.agents.tools import (
+    clear_pending_writes,
+    get_pending_writes,
+    propose_write_impl,
+    write_file_impl,
+)
 from src.core.database.sync_manager import SyncManager
 from src.core.graph.orchestrator import GraphOrchestrator
 
@@ -198,3 +203,36 @@ def test_reindexing_a_url_updates_the_clone_and_keeps_the_index(tmp_path):
 def test_clone_rejects_option_like_branch(tmp_path):
     with pytest.raises(RuntimeError):
         clone_repo("https://example.com/r.git", branch="--upload-pack=touch x", dest=tmp_path / "r")
+
+
+def test_propose_and_write_reject_invalid_json_and_ipynb(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    clear_pending_writes()
+
+    bad_json_res = propose_write_impl("book.ipynb", '{"cells": ["unclosed\n]}')
+    assert bad_json_res.startswith("Blocked: invalid JSON")
+    assert "line " in bad_json_res and "column " in bad_json_res
+    assert get_pending_writes() == []
+
+    bad_nb_res = propose_write_impl("book.ipynb", '{"hello": 1}')
+    assert bad_nb_res.startswith("Blocked: invalid Jupyter notebook structure")
+    assert get_pending_writes() == []
+
+    bad_direct_res = write_file_impl(
+        "data.json", "{bad}", project_root=str(tmp_path), sync_index=False
+    )
+    assert bad_direct_res.startswith("Blocked: invalid JSON")
+    assert not (tmp_path / "data.json").exists()
+
+    valid_nb = json.dumps({
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {"cell_type": "code", "metadata": {}, "source": ["x = 1\n"], "outputs": []}
+        ],
+    })
+    ok_res = propose_write_impl("book.ipynb", valid_nb)
+    assert ok_res.startswith("Proposed: CREATE new file book.ipynb")
+    assert len(get_pending_writes()) == 1
+    clear_pending_writes()
