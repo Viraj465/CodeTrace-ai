@@ -266,6 +266,8 @@ def test_cwd_dotenv_is_not_loaded_on_cli_import(tmp_path):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
@@ -297,6 +299,8 @@ def test_user_codetrace_dotenv_is_loaded_without_override(tmp_path):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
@@ -638,7 +642,10 @@ def test_python_module_mcp_subcommand_reachable(tmp_path):
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         timeout=60,
     )
     assert proc.returncode == 0, proc.stderr
-    assert "Start the Codetrace MCP server" in proc.stdout
+    assert proc.stdout is not None and "Start the Codetrace MCP server" in proc.stdout
